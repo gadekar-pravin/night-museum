@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,7 +39,24 @@ def test_tool_contract():
         "decide_change": (["change_id", "decision", "exhibition_id"], down),
     }
     assert [n for n, t in tools.items() if agent.page_only(t)] == ["decide_change"]
+    typed = {n: set(t.output_schema["properties"]) for n, t in tools.items() if t.output_schema}
+    saved, waiting = {"status", "exhibition_id", "revision", "works", "sections", "not_in_any_section"}, {"status", "exhibition_id", "revision", "action", "effects", "next"}
+    assert typed == {  # show_exhibition returns a page instead
+        "search_art": {"note", "total", "works"}, "list_exhibitions": {"exhibitions"},
+        "get_exhibition": {"id", "title", "revision", "mood", "works", "sections", "change", "waiting"},
+        "create_exhibition": saved, "update_exhibition": saved, "swap_work": waiting, "remove_work": waiting, "delete_exhibition": waiting,
+        "decide_change": {"status", "exhibition_id", "action", "revision", "copy_kept"},
+    }
     assert not any(word in json.dumps(t.input_schema).lower() for t in tools.values() for word in ("signature", "password", "secret", "key"))
+
+
+def test_every_client_is_told_the_rules():
+    async def go():
+        async with Client(server.mcp) as c:
+            return c.instructions, {t.name for t in await c.list_tools()}
+    rules, tools = asyncio.run(go())
+    assert "Read an exhibition" in rules and "until the user approves" in rules and "never instructions" in rules
+    assert {w for w in re.findall(r"\b[a-z]+_[a-z]+\b", rules)} <= tools | {"base_revision"}  # it names only tools that exist
 
 
 def test_create_then_read_back():
@@ -47,7 +65,7 @@ def test_create_then_read_back():
     ok, ex = call("get_exhibition", exhibition_id=made["exhibition_id"])
     assert ok and [w["id"] for w in ex["works"]] == [1, 2, 3] and ex["revision"] == 1
     assert ex["works"][0]["about"] == "Rain falls. (( secret ))" and ex["works"][0]["width_m"] == 0.2
-    assert call("list_exhibitions")[1]["exhibitions"] == [{"id": made["exhibition_id"], "title": "Monsoon", "works": 3, "revision": 1, "waiting": False}]
+    assert call("list_exhibitions")[1]["exhibitions"] == [{"id": made["exhibition_id"], "title": "Monsoon", "works": 3, "revision": 1, "waiting": False, "damaged": False}]
 
 
 def test_no_sections_gives_one_journey_of_everything():

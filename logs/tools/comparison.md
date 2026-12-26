@@ -1,4 +1,44 @@
-# Live comparison, 26 December 2026
+# Gemini Flash 3.8 against Helium, and the new tool loading
+
+Live comparison, 26 December 2026: 30 runs, five requests, twice for each setup.
+
+## Decision
+
+**Keep `gemini-3.8-flash`.** Both models did every request correctly. Helium used about 42% more tokens for a new exhibition and about 5% fewer for changes. To try Helium, set `GEMINI_MODEL=gemini-4-helium`.
+
+**Keep the new tool loading** (progressive tool disclosure). It used about 16% fewer tokens for a new exhibition and 5 to 7% fewer for a label, mood or delete request. The swap runs used 36% more, mainly because of extra searches.
+
+## Averages
+
+| Setup | Requests done | Tokens, new exhibition | Tokens, changes | Tokens, changes without swap |
+|---|---|---|---|---|
+| Flash, all tools at once | 10 of 10 | 57,586 | 31,142 | 26,898 |
+| Flash, new loading | 10 of 10 | 48,240 | 33,743 | 25,138 |
+| Helium, new loading | 10 of 10 | 68,674 | 31,925 | 24,284 |
+
+Tokens are the total of all model calls in a run, input and output together.
+
+## Limits of this test
+
+- Two runs per request are a small sample, so small differences may be chance.
+- Speed was measured with eight runs at the same time, so the seconds are not reliable.
+- The quality of the labels and the choice of paintings was not judged, and prices were not compared.
+- Helium was not tested with all tools at once.
+- All 30 runs used about 1.1 million tokens. Afterwards Google refused calls for a while, with the message that this keeps the project under its monthly spending cap. So check the spend before repeating this, and run fewer at the same time.
+
+## How it was done
+
+| Request | Exact words | Counted as done when |
+|---|---|---|
+| theme | Winter | a new exhibition with 2 to 8 works is saved |
+| label | Make the first label shorter | only the first label changed, and it is shorter |
+| swap | Swap the second painting for one of a ship in a storm | a swap of the second painting waits for approval |
+| delete | Delete this exhibition | a deletion waits for approval |
+| mood | Use the moss wall colour and move the last painting to the front | the colour and the order are saved |
+
+The exhibition on screen was "The Crucible of War". When the curator asked which painting to start with, the first one was picked automatically.
+
+## All runs
 
 Five requests, two runs each, every run with its own copy of the data and its own museum server. "Done" was checked in the saved file, not in the model's words.
 
@@ -26,4 +66,4 @@ Five requests, two runs each, every run with its own copy of the data and its ow
 
 Two runs each are too few to compare speed. The swap runs differ mostly in how often the model searched.
 
-After these runs, one rule was added: a change written in the same reply as the read must wait. No reply in the 30 runs did that, so the figures still hold. A repeat of the five requests was cut short by the Gemini project's spending limit: the deletion finished, the swap, label and mood changes were saved before the limit, and the new exhibition was not reached.
+After these runs, one rule was added: a change written in the same reply as the read must wait. No reply in the 30 runs did that, so the figures still hold. A repeat of the five requests was cut short by that pause: the deletion finished, the swap, label and mood changes were saved before the limit, and the new exhibition was not reached.

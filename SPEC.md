@@ -1,6 +1,6 @@
 # Night Museum: specification
 
-**Status:** approved on 26 December 2026 after three independent reviews. Build steps 1 to 4 passed; step 5 (try to break it) is next. Facts marked *proven* were tested on 26 December 2026 in `../prototype` or a throwaway probe.
+**Status:** approved on 26 December 2026 after three independent reviews. Build steps 1 to 6 passed. Step 7, the submission, is under way; the video is not recorded yet. Facts marked *proven* were tested on 26 December 2026 in `../prototype` or a throwaway probe.
 
 ## 1. The idea
 

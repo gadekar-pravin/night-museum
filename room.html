@@ -4,12 +4,15 @@
 <meta name="viewport" content="width=device-width">
 <title>The gallery</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #08090c; color: #ece8df; font: 15px "Avenir Next", "Segoe UI", system-ui, sans-serif; }
+  @font-face { font-family: "Cormorant Garamond"; font-weight: 400 600; font-display: swap; src: url(/fonts/cormorant.woff2) format("woff2"); }
+  @font-face { font-family: "Instrument Sans"; font-weight: 400 600; font-display: swap; src: url(/fonts/instrument.woff2) format("woff2"); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #07080c; color: #efece4; font: 15px "Instrument Sans", "Avenir Next", "Segoe UI", system-ui, "Noto Sans", sans-serif; }
   canvas { display: block; touch-action: pan-y; }
   p { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
   .over { position: absolute; left: 1rem; max-width: min(34rem, calc(100% - 3.6rem)); padding: .55rem .8rem; background: #000b; }
   #caption { bottom: 1rem; pointer-events: none; }
-  #caption p + p { color: #bcb6aa; font-size: .85em; }
+  #caption p:first-child { font: 600 1.5rem/1.15 "Cormorant Garamond", Georgia, "Noto Serif", serif; }
+  #caption p + p { color: #c8c3b8; font-size: .92em; margin-top: .25rem; }
   #note { top: 1rem; color: #f2c572; }
   /* the wall without 3D: every painting, lit one by one */
   #flat { position: absolute; inset: 0; display: flex; align-items: center; justify-content: safe center; gap: clamp(1.2rem, 3vw, 3.5rem); overflow-x: auto; padding: 3.5rem 2.5rem 1.5rem; background: var(--wall); }
@@ -27,7 +30,7 @@
 <script type="module">
 // The gallery. The page around it says what to show through the address (see `read` in hang.js).
 // The works come from /ui/room. All outside text is set with textContent, never as HTML.
-import { hang, closeUp, rim, photo, read, asked, far, FOV } from '/hang.js';
+import { hang, closeUp, rim, photo, read, asked, far, inView, FOV } from '/hang.js';
 
 const MOODS = { // wall, floor, lamp light, light on the unlit room
   ember:    [0x74402f, 0x3a2016, 0xffd9ae, 0x6a4a44],
@@ -254,7 +257,7 @@ function solid(T, gl) {
 
   let seen = true, lost = false;
   const run = () => gl.setAnimationLoop(seen && !lost ? frame : null);
-  new IntersectionObserver(([e]) => { seen = e.isIntersecting; run(); }).observe(document.documentElement); // rest while scrolled away
+  new IntersectionObserver(reports => { seen = inView(reports); run(); }).observe(document.documentElement); // rest while scrolled away
   gl.domElement.addEventListener('webglcontextlost', e => { e.preventDefault(); lost = true; run(); gl.domElement.remove(); flat('3D stopped working. Reload the page to try it again.'); caption(); });
   fit(); run();
 }

@@ -263,6 +263,12 @@ def search_art(
     return Found(**found)
 
 
+@mcp.resource("museum://preview/{artwork_id}", mime_type="image/jpeg")
+def preview(artwork_id: int) -> bytes:
+    """A small picture of a painting that search_art just found, for a page that shows what is being considered. Nothing is saved."""
+    return museum_api.preview(artwork_id)
+
+
 @mcp.tool(annotations=READ)
 def list_exhibitions() -> Listing:
     """List the saved exhibitions, newest first."""

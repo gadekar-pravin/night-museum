@@ -1,5 +1,6 @@
 """Contract tests: no LLM and no internet. The agent tests use a scripted model."""
 import asyncio
+import base64
 import json
 import os
 import random
@@ -557,3 +558,23 @@ def test_cleaning_twice_changes_nothing_and_is_never_slow():
     for bad in ("<!--" * 20000, "<a" * 20000 + ">" * 20000, "<a " + "b " * 30000, "<a" + " b='x'" * 9000):
         store.clean(bad, 700)
     assert time.monotonic() - start < 3
+
+
+def test_a_preview_exists_only_for_what_a_search_found(world, monkeypatch):
+    async def read(i):
+        async with Client(server.mcp) as c:
+            [r] = await c.read_resource(f"museum://preview/{i}")
+            return base64.b64decode(r.blob)
+    monkeypatch.setattr(museum_api, "PREVIEWS", {})
+    monkeypatch.setattr(server, "SCOPES", {"museum:read"})  # a visitor may look
+    with pytest.raises(Exception):
+        asyncio.run(read(1))
+    call("search_art", query="rain")
+    assert asyncio.run(read(1))[:2] == b"\xff\xd8" and not (store.DATA / "images").exists()
+    assert set(museum_api.PREVIEWS) == set(range(1, 10))  # never a sculpture, a copyrighted work or another website
+
+
+def test_only_the_latest_previews_are_remembered(world, monkeypatch):
+    monkeypatch.setattr(museum_api, "PREVIEWS", {-i: "old" for i in range(1, 300)})
+    call("search_art", query="rain")
+    assert len(museum_api.PREVIEWS) == 200 and set(range(1, 10)) <= set(museum_api.PREVIEWS)

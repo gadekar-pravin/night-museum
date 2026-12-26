@@ -78,3 +78,6 @@ export function closeUp(spot, view) {
 
 // How far the camera must see. A wall of very large works is looked at from hundreds of metres away.
 export const far = z => Math.max(500, z * 3);
+
+// A busy browser may send several reports at once, oldest first. Only the last one is true now.
+export const inView = reports => reports[reports.length - 1].isIntersecting;

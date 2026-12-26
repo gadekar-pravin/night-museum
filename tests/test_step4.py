@@ -191,3 +191,11 @@ def test_only_the_exhibition_that_the_page_shows_may_hang(room, ok):
     code = "import {asked, read} from './hang.js'; const [room, hash] = JSON.parse(process.argv[1]); console.log(asked(room, read(hash, {})))"
     assert node(code, {"id": room[0], "revision": room[1]}, "#id=a&rev=2&step=0") is ok
     assert node(code, {"id": None, "revision": 0}, "#id=&rev=0&step=0") is True
+
+
+@pytest.mark.parametrize("reports", [[True], [False], [False, True], [True, False], [True, False, True]])
+def test_the_room_draws_or_rests_by_the_latest_report(reports):
+    """It once stood still on the old exhibition, because "hidden" and "visible" came together and it read only the first."""
+    code = "import {inView} from './hang.js'; console.log(inView(JSON.parse(process.argv[1])[0].map(isIntersecting => ({isIntersecting}))))"
+    assert node(code, reports) is reports[-1]
+    assert "seen = inView(reports)" in (web.HERE / "room.html").read_text()

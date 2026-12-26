@@ -27,6 +27,7 @@ MAX_IMAGE_BYTES = 12_000_000
 MAX_PIXELS = 60_000_000
 TRIES = 3
 ABOUT = 700  # the curator reads the same museum text that visitors see, so labels cannot miss its end
+PREVIEWS: dict[int, str] = {}  # where the small pictures of recent search results are
 TOTAL_SECONDS = 90  # for all downloads of one tool call; the agent waits longer than this
 
 
@@ -156,6 +157,12 @@ def shape(a: dict) -> str:
 
 def search(query: str, limit: int) -> dict:
     d = api_get("", {"q": query, "cc0": 1, "has_image": 1, "type": "Painting", "limit": limit, "fields": FIELDS})
+    for a in d["data"]:
+        if can_hang(a):
+            PREVIEWS.pop(a["id"], None)
+            PREVIEWS[a["id"]] = web_picture(a)["url"]
+    for old in list(PREVIEWS)[:-200]:
+        del PREVIEWS[old]
     works = [facts(a) | {"artist": artist(a), "shape": shape(a), "about": clean(a.get("description"), ABOUT) or "The museum gives no description."} for a in d["data"] if can_hang(a)]
     info = d.get("info")
     total = info.get("total") if isinstance(info, dict) else None
@@ -187,10 +194,10 @@ def fetch_work(artwork_id: int, images: Path) -> dict:
     }
 
 
-def open_picture(source) -> Image.Image:
+def open_picture(source, most: int | None = None) -> Image.Image:
     """Read only the header first, and refuse a picture that would fill the memory. (Pillow itself only warns.)"""
     im = Image.open(source)
-    if im.width * im.height > MAX_PIXELS:
+    if im.width * im.height > (most or MAX_PIXELS):
         raise ValueError("too many pixels")
     return im
 
@@ -213,18 +220,31 @@ def picture_problem(artwork_id: int) -> ToolError:
     return ToolError(f"The picture for artwork {artwork_id} could not be loaded. Nothing was changed. Choose a different work from search_art.")
 
 
-def save_image(url: str, target: Path, artwork_id: int) -> None:
+def shrunk(url: str, size: tuple[int, int], artwork_id: int, most: int | None = None) -> bytes:
+    """Download a picture and make it fit the size."""
     try:
         status, content = download(url, None, MAX_IMAGE_BYTES)
         if status != 200:
             raise ValueError(f"HTTP {status}")
-        im = open_picture(io.BytesIO(content)).convert("RGB")
-        im.thumbnail((1600, 1600))
+        im = open_picture(io.BytesIO(content), most).convert("RGB")
+        im.thumbnail(size)
         out = io.BytesIO()
         im.save(out, "JPEG", quality=90)
+        return out.getvalue()
     except Exception:  # network, size or any Pillow failure: this picture cannot be used
         raise picture_problem(artwork_id) from None
+
+
+def preview(artwork_id: int) -> bytes:
+    """A small picture of a work that a search just found. Nothing is saved."""
+    if artwork_id not in PREVIEWS:
+        raise ToolError(f"No recent search found artwork {artwork_id}. Call search_art first.")
+    return shrunk(PREVIEWS[artwork_id], (720, 300), artwork_id, 10_000_000)  # several are made while the curator works, so each may use only a little memory
+
+
+def save_image(url: str, target: Path, artwork_id: int) -> None:
+    content = shrunk(url, (1600, 1600), artwork_id)
     try:
-        write_atomic(target, out.getvalue())
+        write_atomic(target, content)
     except OSError as e:
         raise ToolError(f"Pictures cannot be saved ({e.strerror or 'disk error'}). Nothing was changed. Tell the user to check disk space and the permissions of data/images.") from None

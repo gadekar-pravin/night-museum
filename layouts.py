@@ -25,7 +25,7 @@ def facts(w: dict) -> dict:
     known = w["width_m"] and w["height_m"]
     return {"id": w["id"], "image": f"/img/{w['id']}.jpg", "title": w["title"], "line": f"{w['date']}, {w['culture']}", "label": w["label"],
             "about": w["about"] or "The museum has not published a description of this work.",
-            "size": f"{length(w['height_m'])} high, {length(w['width_m'])} wide" if known else "Size unknown",
+            "aspect": w["aspect"], "size": f"{length(w['height_m'])} high, {length(w['width_m'])} wide" if known else "Size unknown",
             "high": length(w["height_m"]) if known else "Unknown", "wide": length(w["width_m"]) if known else "Unknown", "date": w["date"]}
 
 
@@ -63,8 +63,10 @@ def at(i: int, field: str) -> str:
     return f"{{{{ show.works.w{i}.{field} }}}}"
 
 
-def picture(i: int, css: str = "") -> None:
-    Image(src=at(i, "image"), alt=at(i, "title"), css_class=f"nm-picture {css}")
+def picture(i: int, works: dict, css: str = "") -> None:
+    """The frame has the painting's own shape before the picture arrives, so nothing jumps and nothing is cropped."""
+    with Div(css_class=f"nm-frame {css}", style={"--shape": f"{works[i]['aspect']:.4f}"}):
+        Image(src=at(i, "image"), alt=at(i, "title"), css_class="nm-picture")
 
 
 def placard(i: int, place: str = "") -> None:
@@ -91,7 +93,7 @@ def journey(ids: list[int], works: dict, n: int) -> None:
     with Carousel(visible=1, gap=24, loop=False, show_dots=True, controls_position="gutter"):
         for k, i in enumerate(ids, 1):
             with Div(css_class=f"nm-slide {shape(works[i])}"):
-                picture(i)
+                picture(i, works)
                 placard(i, f"{k} of {len(ids)}")
 
 
@@ -99,11 +101,11 @@ def face_to_face(ids: list[int], works: dict, n: int) -> None:
     with Div(css_class="nm-pair"):
         for i in ids:
             with Div(css_class="nm-side"):
-                picture(i)
+                picture(i, works)
                 placard(i)
 
 
-def spread(along: list[float], gap: float = 0.05) -> list[float]:
+def spread(along: list[float], gap: float = 0.09) -> list[float]:
     """Push dots apart that would cover each other. The order stays, and both ends stay on the line."""
     out = []
     for x in along:
@@ -127,7 +129,7 @@ def timeline(ids: list[int], works: dict, n: int) -> None:
                     with HoverCard(open_delay=0, side="top"):
                         Button(str(k), css_class="nm-dot", variant="ghost", aria_label=f"{k}. {at(i, 'title')}, {at(i, 'date')}")  # a button, so the keyboard can open the card
                         with Column(gap=2):
-                            picture(i, "nm-peek")
+                            picture(i, works, "nm-peek")
                             Text(at(i, "title"))
                             Small(at(i, "date"))
         with Div(css_class="nm-ends"):
@@ -142,7 +144,7 @@ def timeline(ids: list[int], works: dict, n: int) -> None:
                 for i in group:
                     with Div(css_class="nm-side"):
                         Span(at(i, "date"), css_class="nm-year")
-                        picture(i)
+                        picture(i, works)
                         placard(i)
 
 
@@ -153,7 +155,7 @@ def colour_story(ids: list[int], works: dict, n: int) -> None:
             bars = "".join(f'<rect x="0" y="{k}" width="1" height="1.02" fill="{c}"/>' for k, c in enumerate(colours))
             with Div(css_class="nm-band"):
                 Svg(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 {len(colours) or 1}" preserveAspectRatio="none" width="100%" height="100%">{bars}</svg>', width="100%", height="240px")
-                picture(i, "nm-thumb")
+                picture(i, works, "nm-thumb")
                 Text(at(i, "title"), css_class="nm-caption")
                 Text(at(i, "label"), css_class="nm-caption nm-quiet")
                 Small("AI-written label", css_class="nm-ai")
@@ -165,7 +167,7 @@ def colour_story(ids: list[int], works: dict, n: int) -> None:
 def spotlight(ids: list[int], works: dict, n: int) -> None:
     [i] = ids
     with Div(css_class=f"nm-spot {shape(works[i])}"):
-        picture(i)
+        picture(i, works)
         with Column(gap=5):
             with Div(css_class="nm-measures"):
                 Metric(label="Height", value=at(i, "high"))
@@ -185,7 +187,7 @@ def build(ex: dict, card: dict | None = None) -> PrefabApp:
         with Div(css_class=f"nm-exhibition nm-{ex['mood']}"):
             with Div(css_class="nm-title"):
                 H1("{{ show.title }}")
-                Text("{{ show.count }}, version {{ show.revision }}. Pictures and facts: the Cleveland Museum of Art, open licence.", css_class="nm-facts")
+                Text("{{ show.count }} from the open collection of the Cleveland Museum of Art. Version {{ show.revision }}.", css_class="nm-facts")
             for n, s in enumerate(ex["sections"]):
                 with Div(css_class=f"nm-section nm-{s['kind']}"):
                     H2(f"{{{{ show.sections.s{n}.heading }}}}")
@@ -198,6 +200,6 @@ def build(ex: dict, card: dict | None = None) -> PrefabApp:
                     with Div(css_class="nm-shelf"):
                         for i in also:
                             with Div(css_class="nm-side"):
-                                picture(i)
+                                picture(i, works)
                                 placard(i)
     return app

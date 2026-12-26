@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import contextlib
 import hmac
 import json
@@ -30,7 +31,7 @@ from prefab_ui.components.control_flow import Else, ForEach, If
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
 import agent
@@ -40,6 +41,9 @@ import layouts
 HERE = Path(__file__).parent
 THREE = HERE / "node_modules" / "three" / "build" / "three.module.min.js"
 EXAMPLES = ["Monsoon", "Moonlight", "Winter", "Longing", "Love", "Solitude"]
+DOING = {"search_art": "Searching the museum", "list_exhibitions": "Looking at the saved exhibitions", "get_exhibition": "Reading the exhibition", "show_exhibition": "Opening the exhibition",
+         "create_exhibition": "Hanging the paintings", "update_exhibition": "Changing the exhibition", "swap_work": "Preparing a swap for you", "remove_work": "Preparing a change for you", "delete_exhibition": "Preparing a deletion for you"}
+NO_PICTURE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 4" width="90" height="120"><rect width="3" height="4" fill="#8885"/></svg>'
 
 
 BUSY = "The curator is still working on your last request. Wait, or press Stop."
@@ -112,6 +116,18 @@ def plain(text: str) -> str:
     return re.sub(r"\s*\b(Do not|Tell the user|Ask the user|Call)\b[^.]*\.(?=\s|$)", "", text).strip()
 
 
+def short(args: dict) -> str:
+    """The arguments in one readable line. Lists are only counted, because the exhibition itself shows them."""
+    line = ", ".join(f"{len(v)} {k.replace('_', ' ')}" if isinstance(v, list) else f"{k}: {v if isinstance(v, (str, int)) else json.dumps(v, ensure_ascii=False)}" for k, v in args.items())
+    return line[:160] + ("..." if len(line) > 160 else "")
+
+
+def picks(args: dict) -> set:
+    """The ids that the curator wants to hang. The model wrote these arguments, so nothing about them is certain."""
+    lists = [v for v in (args.get("works"), args.get("add")) if isinstance(v, list)]
+    return {w["id"] for works in lists for w in works if isinstance(w, dict) and type(w.get("id")) is int} | ({args["add_id"]} if type(args.get("add_id")) is int else set())
+
+
 def brief(tool: str, ok: bool, result: str) -> str:
     """One readable line for the log on the page. The full result is in the log file."""
     if not ok:
@@ -121,7 +137,7 @@ def brief(tool: str, ok: bool, result: str) -> str:
     except ValueError:
         return result[:200]
     if tool == "search_art":
-        return f"{r['total']} paintings match. First: " + "; ".join(w["title"] for w in r["works"][:3])
+        return f"{r['total']} {'painting matches' if r['total'] == 1 else 'paintings match'}. First: " + "; ".join(w["title"] for w in r["works"][:3])
     if tool == "list_exhibitions":
         return f"{len(r['exhibitions'])} saved"
     if tool == "get_exhibition":
@@ -142,6 +158,7 @@ class Studio:
         self.task, self.stop = None, asyncio.Event()
         self.events, self.status, self.asked, self.answer, self.notice, self.last_decision = [], "", "", "", "", ""
         self.saved, self.show, self.stage, self.version, self.unseen, self.clock = [], None, None, int(time.time() * 1000), None, 0
+        self.found, self.prints, self.tried, self.began, self.spent = [], {}, set(), 0.0, 0  # what the searches of this run brought up, their small pictures, and the time it took
         self.counts = self.counted = 0  # the last list asked for, and the last one shown
         self.picked = self.fresh = 0.0  # when the call started that chose this exhibition, and the one that last read it
         self.changed, self.decided = {}, False  # when each exhibition last changed, and to which revision; whether the user decided during this run
@@ -218,7 +235,7 @@ class Studio:
                 return True  # a newer answer is already shown
             else:
                 self.counted = mine
-                self.saved = [{"id": e["id"], "title": e.get("title") or e["id"], "damaged": bool(e.get("damaged")),
+                self.saved = [{"id": e["id"], "title": e.get("title") or e["id"], "damaged": bool(e.get("damaged")), "waiting": bool(e.get("waiting")),
                                "line": f"Damaged file. Repair or remove data/exhibitions/{e['id']}.json" if e.get("damaged") else f"{e['works']} works, version {e['revision']}" + (", waiting for you" if e["waiting"] else "")}
                               for e in r.structured_content["exhibitions"]]
                 return True
@@ -258,9 +275,11 @@ class Studio:
             self.stop.clear()
             self.decided = False
             self.events, self.status, self.asked, self.answer, self.notice = [], "Reading your request", prompt, "", ""
+            self.found, self.prints, self.tried, self.began = [], {}, set(), time.monotonic()
             self.task = asyncio.create_task(self.work(prompt, self.show))
 
     async def work(self, prompt: str, shown: dict | None) -> None:
+        printers = [asyncio.create_task(self.develop()) for _ in range(3)]
         try:
             ex = await agent.read(self.museum, "get_exhibition", exhibition_id=shown["id"]) if shown else None
             if shown and (not ex or ex["revision"] != shown["revision"] or [w["id"] for w in ex["works"]] != [w["id"] for w in shown["wall"]]):
@@ -276,21 +295,57 @@ class Studio:
         except Exception as e:
             self.answer = f"The museum server stopped working ({type(e).__name__}). Ask again, and it will be started again. {agent.CHECK}"
         finally:
+            for p in printers:
+                p.cancel()
             self.status = ""
             await self.settle()
+            self.spent = round(time.monotonic() - self.began)
             self.notice = self.notice.replace(BUSY, "").strip()  # no longer true
 
     def heard(self, e: dict) -> None:
         """Turn log events into lines on the page."""
         if e["event"] == "tool":
-            args = ", ".join(f"{k}: {v if isinstance(v, (str, int)) else json.dumps(v, ensure_ascii=False)}" for k, v in e["args"].items())
-            self.events.append({"tool": e["tool"], "args": args[:160] + ("..." if len(args) > 160 else ""), "result": brief(e["tool"], e["ok"], e["result"]), "ok": e["ok"]})
+            self.events.append({"tool": e["tool"], "args": short(e["args"]), "result": brief(e["tool"], e["ok"], e["result"]), "ok": e["ok"]})
+            if e["tool"] == "search_art" and e["ok"]:
+                self.consider(e["args"].get("query"), e["result"])
+            if not e["ok"] and picks(e["args"]):
+                self.light(set())  # these were refused, so they are not chosen after all
             self.status = "Thinking about the result"
         elif e["event"] == "model":
+            if chosen := set().union(*(picks(c["args"]) for c in e["calls"])):
+                self.light(chosen)
             headings = re.findall(r"\*\*(.+?)\*\*", e["thoughts"])
-            self.status = "Using " + ", ".join(c["tool"] for c in e["calls"][:3]) if e["calls"] else headings[-1] if headings else "Thinking"
+            self.status = DOING.get(e["calls"][0]["tool"], f"Using {e['calls'][0]['tool'] or 'a tool'}") if e["calls"] else headings[-1] if headings else "Thinking"
         elif e["event"] == "model_busy":
             self.status = f"Gemini is busy. Trying again in {e['waiting_seconds']} seconds"
+
+    def light(self, chosen: set) -> None:
+        for search in self.found:
+            for w in search["works"]:
+                w["chosen"] = w["id"] in chosen
+
+    def consider(self, query, result: str) -> None:
+        """Put the paintings of one search on the page, each only once and at most 40 in all."""
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            r = json.loads(result)
+            old = {w["id"] for search in self.found for w in search["works"]}
+            new = [{"id": w["id"], "title": w["title"], "image": f"/found/{w['id']}.jpg", "chosen": False} for w in r["works"] if w["id"] not in old][: 40 - len(old)]
+            if new:
+                self.found.append({"line": f"{query}: {r['total']} {'painting' if r['total'] == 1 else 'paintings'} in the museum", "works": new})
+
+    async def develop(self) -> None:
+        """Fetch the small pictures during a run, one after another. The browser never waits for them, so they cannot hold up Stop.
+        They use the museum connection only while it is there, and never start, close or retry it: that is the curator's."""
+        while True:
+            work, client = next((w for search in self.found for w in search["works"] if w["id"] not in self.tried), None), self.museum.client
+            if not work or not client:
+                await asyncio.sleep(0.2)
+                continue
+            self.tried.add(work["id"])
+            with contextlib.suppress(Exception):
+                [picture] = await asyncio.wait_for(client.read_resource(f"museum://preview/{work['id']}"), 40)
+                self.prints[work["id"]] = base64.b64decode(picture.blob)
+                work["image"] += "?ready"  # a new address, so the page asks again
 
     # ---------- the user's decision ----------
     async def decide(self, card: dict, decision: str) -> None:
@@ -323,7 +378,9 @@ class Studio:
     def snapshot(self, seen: int = 0) -> dict:
         """`seq` always grows, even across restarts, so a slow old answer never replaces a newer one on the page."""
         self.clock = max(self.clock + 1, int(time.time() * 1000))
-        now = {"seq": self.clock, "version": self.version, "running": self.running, "status": self.status, "asked": self.asked, "events": self.events,
+        calls, spent = len(self.events), round(time.monotonic() - self.began) if self.running else self.spent
+        elsewhere = next((e for e in self.saved if e.get("waiting") and not (self.show and self.show["id"] == e["id"])), None)
+        now = {"waiting": elsewhere, "found": self.found if self.running else [], "effort": f"{calls} tool {'call' if calls == 1 else 'calls'}, {spent} {'second' if spent == 1 else 'seconds'}", "seq": self.clock, "version": self.version, "running": self.running, "status": self.status, "asked": self.asked, "events": self.events,
                "answer": self.answer, "notice": self.notice, "saved": self.saved, "visitor": self.visitor}
         fresh = seen != self.version
         return {"now": now, "fresh": fresh} | ({"show": self.show, "stage": self.stage} if fresh else {})
@@ -344,7 +401,7 @@ def take() -> list:
 
 
 def send(path: str, then: list | None = None, **body) -> list:
-    return [SetState("busy", True), Fetch.post(path, headers={"X-Page-Token": "{{ page_token }}"}, body=body, on_success=[*take(), *(then or []), SetState("busy", False)],
+    return [SetState("busy", True), Fetch.post(path, headers={"X-Page-Token": "{{ page_token }}"}, body=body, on_success=[*take(), *(then or []), SetState("busy", False), SetState("stale", False), SetState("read", "")],
                                                on_error=[SetState("busy", False), SetState("stale", True)])]
 
 
@@ -353,46 +410,72 @@ def asking(prompt: str) -> list:
     return send("/ui/ask", [SetState("prompt", "{{ $result.now.notice ? prompt : '' }}")], prompt=prompt, seen="{{ now.version }}")
 
 
+FILLED = "show || now.asked || now.saved.length > 0"  # there is something to put in the panel
+
+
+def request_form() -> None:
+    with Form(gap=2, on_submit=asking("{{ prompt }}"), css_class="nm-form"):
+        Input(name="prompt", max_length=agent.MAX_PROMPT, aria_label="A theme, or a change to this exhibition", placeholder="{{ show ? 'A new theme, or a change' : 'A theme, a mood, a season' }}")
+        Button("Ask the curator", disabled="{{ busy }}", button_type="submit", css_class="nm-ask")
+
+
+def themes() -> None:
+    with Row(gap=2, css_class="nm-themes"):
+        for theme in EXAMPLES:
+            Button(theme, size="sm", variant="outline", disabled="{{ busy }}", on_click=asking(theme))
+
+
+def bulletin() -> None:
+    """What happens now, and what needs the user's attention. It stays at the top of the page, whatever is hidden or scrolled away."""
+    with Div(css_class="nm-now"):
+        with If("now.running"):
+            with Div(css_class="nm-working"):
+                Loader(size="lg")
+                with Div(css_class="nm-doing"):
+                    Text("{{ now.status }}", css_class="nm-status")
+                    Text("{{ now.effort }}. Most requests take one to two minutes.", css_class="nm-dim")
+                Button("Stop", variant="outline", on_click=send("/ui/stop"))
+        notices()
+
+
+def notices() -> None:
+    with If("lost"):
+        Div(css_class="nm-notice", children=[Text("The studio is not answering. Start it if needed, then reload this page.")])
+    with If("stale && !lost"):
+        Div(css_class="nm-notice", children=[Text("That click got no clear answer, and it may have worked. Look at the wall and the saved exhibitions first. If nothing changed, reload this page and try again.")])
+    with If("now.notice && now.notice != read"):
+        with Div(css_class="nm-notice"):
+            Text("{{ now.notice }}")
+            Button("Close", size="sm", variant="ghost", aria_label="Close this message", on_click=SetState("read", "{{ now.notice }}"))
+    with If("show.card"):
+        with Div(css_class="nm-notice"):
+            Text("A change waits for your decision. Nothing has been taken down yet. ")
+            Link("Show it", href="#decision", target="_self")
+
+
 def desk() -> None:
     """The left side: the request, what the curator is doing, and the saved exhibitions."""
     with Div(css_class="nm-desk"):
-        with Row(justify="between", align="center"):
+        with Div(css_class="nm-head"):
             H1("Night Museum")
             with If("now.visitor"):
                 Small("Visitor: read-only")
-        with Form(gap=2, on_submit=asking("{{ prompt }}")):
-            Input(name="prompt", max_length=agent.MAX_PROMPT, aria_label="A theme, or a change to this exhibition", placeholder="{{ show ? 'A new theme, or a change' : 'A theme, a mood, a season' }}")
-            with If("now.running"):
-                Button("Stop", variant="outline", button_type="button", on_click=send("/ui/stop"))
-                with Row(gap=2, align="center", css_class="nm-status"):
-                    Loader(size="sm")
-                    Text("{{ now.status }}", css_class="nm-dim")
-            with Else():
-                Button("Ask the curator", disabled="{{ busy }}", button_type="submit")
-        with If("lost"):
-            Div(css_class="nm-notice", children=[Text("The studio is not answering. Start it if needed, then reload this page.")])
-        with If("stale && !lost"):
-            Div(css_class="nm-notice", children=[Text("That click was not accepted, probably because the studio was restarted. Reload this page, then try again.")])
-        with If("now.notice"):
-            Div(css_class="nm-notice", children=[Text("{{ now.notice }}")])
-        with If("show.card"):
-            with Div(css_class="nm-notice"):
-                Text("A change waits for your decision. Nothing has been taken down yet. ")
-                Link("Show it", href="#decision", target="_self")
+            Button("Hide", size="sm", variant="ghost", css_class="nm-fold", aria_label="Hide this panel", on_click=SetState("panel", False))
+        with If("!now.running && show"):
+            request_form()
         with If("now.answer"):
             with Div(css_class="nm-said"):
                 H2("The curator")
                 Text("{{ now.answer }}")
-        with If("!now.running"):
+        with If("!now.running && show"):
             with Div():
                 H2("Pick a theme")
-                with Row(gap=2, css_class="nm-themes"):
-                    for theme in EXAMPLES:
-                        Button(theme, size="sm", variant="outline", disabled="{{ busy }}", on_click=asking(theme))
+                themes()
         with If("now.asked"):
             with Div(css_class="nm-log"):
                 H2("Tool log")
-                Text("{{ now.asked }}", css_class="nm-dim mb-3")
+                Text("{{ now.asked }}", css_class="nm-dim")
+                Text("{{ now.effort }}", css_class="nm-dim mb-3")
                 with ForEach("now.events"):
                     with If("$item.ok"):
                         with Div(css_class="nm-event"):
@@ -413,17 +496,34 @@ def desk() -> None:
                             Text("{{ $item.title }}")
                             Text("{{ $item.line }}", css_class="nm-dim")
                         with If("!$item.damaged"):
-                            Button("Open", size="sm", variant="outline", disabled="{{ busy }}", on_click=send("/ui/open", exhibition_id="{{ $item.id }}"))
+                            Button("Open", size="sm", variant="outline", disabled="{{ busy }}", aria_label="Open {{ $item.title }}", on_click=send("/ui/open", exhibition_id="{{ $item.id }}"))
+
+
+def strip() -> None:
+    """A thin bar in place of the panel: when it is hidden, and before there is anything to put in it."""
+    with Div(css_class="nm-strip"):
+        Span("Night Museum", css_class="nm-brand")
+        with If("now.visitor"):
+            Small("Visitor: read-only")
+        with If(FILLED):
+            Button("Show the curator", size="sm", variant="outline", on_click=SetState("panel", True))
+        with If("now.waiting"):
+            with Div(css_class="nm-notice"):
+                Text("{{ now.waiting.title }}: a change waits for your decision.")
+                Button("Open", size="sm", variant="ghost", disabled="{{ busy }}", aria_label="Open {{ now.waiting.title }}", on_click=send("/ui/open", exhibition_id="{{ now.waiting.id }}"))
+        with If("now.answer"):
+            Text("{{ now.answer }}", css_class="nm-short")
 
 
 def rehearsal(key: str, name: str) -> None:
-    with Div():
+    with Div(css_class="nm-side"):
         H3(name)
         Image(src=f"{{{{ show.card.{key}.image }}}}", alt=f"{{{{ show.card.{key}.title }}}}", css_class="nm-picture")
-        Text(f"{{{{ show.card.{key}.title }}}}")
-        Text(f"{{{{ show.card.{key}.line }}}}", css_class="nm-facts")
-        Text(f"{{{{ show.card.{key}.label }}}}", css_class="nm-label")
-        Small("AI-written label", css_class="nm-ai")
+        with Div():
+            Text(f"{{{{ show.card.{key}.title }}}}", css_class="nm-name")
+            Text(f"{{{{ show.card.{key}.line }}}}", css_class="nm-facts")
+            Text(f"{{{{ show.card.{key}.label }}}}", css_class="nm-label")
+            Small("AI-written label", css_class="nm-ai")
 
 
 def approval_card() -> None:
@@ -431,37 +531,67 @@ def approval_card() -> None:
     def choose(decision: str) -> list:
         return send("/ui/decide", decision=decision, **{k: f"{{{{ show.card.{k} }}}}" for k in ("exhibition_id", "change_id", "fingerprint")})
     with If("show.card"):
-        with Div(css_class="nm-approval"):
+        with Div(css_class="nm-decision"):
             Svg('<svg xmlns="http://www.w3.org/2000/svg" id="decision" width="1" height="1"></svg>', width="1px", height="1px")  # the target of "Show it"; Prefab drops the id of a Div
-            H2("{{ show.card.question }}")
-            Text("{{ show.card.reason }}")
-            with If("show.card.down"):
-                with Div(css_class="nm-rehearsal"):
-                    rehearsal("down", "On the wall now")
-                    with If("show.card.up"):
-                        rehearsal("up", "Proposed")
-            H3("If you say yes")
-            with ForEach("show.card.effects"):
-                Text("{{ $item.text }}", css_class="nm-effect")
-            with If("now.visitor"):
-                Text("You are a visitor, so you cannot decide this.", css_class="mt-3")
-            with Div(css_class="nm-choices"):
-                Button("{{ show.card.yes }}", disabled="{{ busy || now.visitor }}", on_click=choose("approve"))
-                Button("Keep as it is", disabled="{{ busy || now.visitor }}", on_click=choose("reject"))
+            with Div(css_class="nm-approval"):
+                H2("{{ show.card.question }}")
+                Text("{{ show.card.reason }}", css_class="nm-reason")
+                with If("show.card.down"):
+                    with Div(css_class="nm-rehearsal"):
+                        rehearsal("down", "On the wall now")
+                        with If("show.card.up"):
+                            rehearsal("up", "Proposed")
+                H3("If you say yes")
+                with ForEach("show.card.effects"):
+                    Text("{{ $item.text }}", css_class="nm-effect")
+                Text("Nothing has been taken down yet.", css_class="nm-effect")
+                with If("now.visitor"):
+                    Text("You are a visitor, so you cannot decide this.", css_class="nm-effect")
+                with Div(css_class="nm-choices"):
+                    Button("{{ show.card.yes }}", disabled="{{ busy || now.visitor }}", on_click=choose("approve"))
+                    Button("Keep as it is", disabled="{{ busy || now.visitor }}", on_click=choose("reject"))
+
+
+def found() -> None:
+    """The paintings that the curator's searches brought up, as they arrive. The chosen ones light up."""
+    with Div(css_class="nm-found"):
+        with ForEach("now.found") as search:
+            with Div(css_class="nm-row"):
+                Text("{{ $item.line }}", css_class="nm-query")
+                with Div(css_class="nm-prints"):
+                    with ForEach(search.works):
+                        with If("$item.chosen"):
+                            Image(src="{{ $item.image }}", alt="Chosen: {{ $item.title }}", css_class="nm-print nm-chosen")
+                        with Else():
+                            Image(src="{{ $item.image }}", alt="{{ $item.title }}", css_class="nm-print")
 
 
 def hall() -> None:
     """The 3D room. It stays outside the slot, so a new layout never restarts it. State reaches it through the address."""
     with Div(css_class="nm-hall"):
         Embed(url="/room#id={{ show ? show.id : '' }}&rev={{ show ? show.revision : 0 }}&real={{ real }}&focus={{ focus }}&step={{ step }}", aria_label="The gallery in 3D", css_class="nm-room")
-        with If("!show"):
+        with If("!show && !now.running"):
             with Div(css_class="nm-dark"):
-                H1("The museum is dark")
-                Text("Ask the curator for an exhibition and the lights come up.")
+                H1("What should the museum show tonight?")
+                Text("Name a theme. An AI curator searches the open collection of the Cleveland Museum of Art, hangs five or six paintings and writes their labels.", css_class="nm-lead")
+                request_form()
+                themes()
+        with If("!show && now.running"):
+            with Div(css_class="nm-dark nm-busy"):
+                H1("{{ now.asked }}")
+                with If("now.found.length == 0"):
+                    with Div(css_class="nm-blanks"):  # empty frames, lit in turn, until the first paintings arrive
+                        for wide in (3, 5, 3.4, 6, 3):
+                            Div(css_class="nm-blank", style={"--shape": f"{wide / 4}"})
+                found()
+    with If("show && now.running && now.found.length > 0"):
+        with Div(css_class="nm-shelfful"):
+            H2("The curator is looking at these")
+            found()
     with If("show"):
         with Div(css_class="nm-walk"):
             with ForEach("show.wall"):
-                Button("{{ $index + 1 }}. {{ real && $item.size == 'Size unknown' ? 'Size unknown: ' : '' }}{{ $item.title }}", size="sm", variant="outline", css_class="nm-step", on_click=step_to("{{ $item.id }}"))
+                Button("{{ $index + 1 }}{{ real && $item.size == 'Size unknown' ? ': size unknown' : '' }}", size="sm", variant="outline", css_class="nm-step", aria_label="Walk to {{ $index + 1 }}. {{ $item.title }}{{ real && $item.size == 'Size unknown' ? ', size unknown' : '' }}", on_click=step_to("{{ $item.id }}"))
             Button("Whole wall", size="sm", variant="outline", on_click=step_to(""))
             Switch(name="real", label="True sizes", value=False)
 
@@ -472,12 +602,16 @@ def step_to(work: str) -> list:
 
 
 def shell(first: dict, page_token: str) -> PrefabApp:
-    state = {"now": first["now"], "show": first["show"], "stage": first["stage"], "prompt": "", "real": False, "focus": "", "step": 0, "busy": False, "lost": False, "stale": False, "page_token": page_token}
+    state = {"now": first["now"], "show": first["show"], "stage": first["stage"], "prompt": "", "panel": True, "real": False, "focus": "", "step": 0, "busy": False, "lost": False, "stale": False, "read": "", "page_token": page_token}
     look = SetInterval(1000, while_="{{ true }}", on_tick=Fetch.get("/ui/now?seen={{ now.version }}", on_success=take(), on_error=SetState("lost", True)))
     with PrefabApp(title="Night Museum", mode="dark", state=state, css=[layouts.CSS], on_mount=look) as app:
         with Div(css_class="nm-studio"):
-            desk()
-            with Div():
+            with If(f"panel && ({FILLED})"):
+                desk()
+            with Else():
+                strip()
+            bulletin()
+            with Div(css_class="nm-main"):
                 approval_card()
                 hall()
                 Slot("stage")
@@ -555,6 +689,17 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
         path = images / f"{request.path_params['id']}.jpg"
         return FileResponse(path, media_type="image/jpeg") if re.fullmatch(r"[0-9]{1,10}", request.path_params["id"]) and path.is_file() else PlainTextResponse("Not found", status_code=404)
 
+    async def considered(request):
+        """A picture that is only being considered. An empty frame stands in for one that is not here yet, or cannot be loaded."""
+        i = request.path_params["id"]
+        if picture := studio.prints.get(int(i)) if re.fullmatch(r"[0-9]{1,10}", i) else None:
+            return Response(picture, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+        return Response(NO_PICTURE, media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+    async def font(request):
+        path = HERE / "fonts" / f"{request.path_params['name']}.woff2"
+        return FileResponse(path, media_type="font/woff2", headers={"Cache-Control": "max-age=86400"}) if re.fullmatch(r"[a-z-]{1,40}", request.path_params["name"]) and path.is_file() else PlainTextResponse("Not found", status_code=404)
+
     @contextlib.asynccontextmanager
     async def lifespan(app):
         await studio.begin()
@@ -562,7 +707,7 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
         await studio.shut()
 
     return Starlette(
-        routes=[Route("/", home), Route("/ui/now", now), Route("/img/{id}.jpg", image),
+        routes=[Route("/", home), Route("/ui/now", now), Route("/img/{id}.jpg", image), Route("/found/{id}.jpg", considered), Route("/fonts/{name}.woff2", font),
                 Route("/ui/room", room), Route("/room", own("room.html", "text/html")), Route("/hang.js", own("hang.js", "text/javascript")), Route("/three.js", library),
                 *(Route(f"/ui/{name}", guarded(f), methods=["POST"]) for name, f in (("ask", ask), ("stop", stop), ("open", open_one), ("decide", decide)))],
         middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])], lifespan=lifespan)

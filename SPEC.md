@@ -45,7 +45,7 @@ flowchart LR
 
 - The MCP server owns every rule. The agent and the page can only ask.
 - The Gemini key stays in `studio.py`. The MCP server is started without it.
-- Files: `museum_server.py` (tools), `museum_api.py` (museum search and pictures), `store.py` (files and validation), `layouts.py` and `page.css` (Prefab sections and their look), `studio.py` (web page), `agent.py` (loop), `approval.py` (signing one decision), `room.html` (3D) and `hang.js` (where each work hangs).
+- Files: `museum_server.py` (tools), `museum_api.py` (museum search and pictures), `store.py` (files and validation), `layouts.py` and `page.css` (Prefab sections and their look), `studio.py` (web page), `agent.py` (loop), `approval.py` (signing one decision), `room.html` (3D), `hang.js` (where each work hangs) and `fonts/` (Cormorant Garamond and Instrument Sans, open licence, served locally).
 - Python 3.12+ with `uv`, on macOS, Linux and Windows (file locks use `filelock`, not a Unix-only module); `fastmcp[apps]` 4.2, `prefab-ui` pinned to 0.22.0, `three` 0.170 from npm and served locally. No CDN is needed at run time.
 
 ## 3. Tools
@@ -144,11 +144,15 @@ Every write checks each new artwork id with the museum again, whether or not it 
 
 Everything except the 3D canvas is Prefab. *Proven:* a Prefab page can poll a live log, fill a `Slot` with a new layout and keep the 3D frame running through the change.
 
-- **Left:** a one-line box for a theme or a change (Enter sends it), six themes that start with one click, live tool log (tool, short arguments, result or error), stop button, the curator's closing words, a "Visitor: read-only" badge when it applies, list of saved exhibitions.
+- **First screen:** with nothing on the wall, the dark room itself asks "What should the museum show tonight?", with the box and six themes that start with one click.
+- **Left panel:** a one-line box for a theme or a change (Enter sends it), the six themes, live tool log (tool, short arguments, result or error), stop button, the curator's closing words, a "Visitor: read-only" badge when it applies, list of saved exhibitions. "Hide" folds it away, and a thin bar with "Show the curator", the closing words and any decision that waits in another exhibition takes its place.
+- **Top of the page:** what happens now, always in sight on every screen size: while the curator works, a large moving sign with the step, the seconds and Stop; and every message, error and waiting decision. A message can be closed.
+- **While the curator works:** small pictures of the paintings that each search found appear on the wall, 40 at most. The chosen ones light up when the curator hangs them. The studio reads them from the museum server through the MCP resource `museum://preview/{artwork_id}`, which answers only for paintings that a search has found and saves nothing. The studio fetches them itself, three at a time, and stops with the run, so a slow picture never holds up the page or Stop. A picture that is slow or fails is a plain placeholder. Until the first ones arrive, empty frames light up in turn.
 - **Right:** approval card when needed, the 3D room with every work and its controls, title, then the agent's sections. The sections are the result of the agent's own `show_exhibition` call. The page calls that tool itself only at the start, after a decision, after a click in the list, or when a run changed an exhibition and the agent forgot to show it.
 - The 3D room sits outside the `Slot`, so changing the layout never restarts it.
 - A request carries the version of the wall that you see. If another tab changed the wall, the request is refused and the page shows the new wall first.
 - The page asks for updates about once a second. It replaces the layout and the room when the exhibition id **or** its revision changes, or when the exhibition is deleted.
+- The colours of the whole page follow the mood of the exhibition on the wall.
 - On narrow screens the columns stack.
 
 **Text safety.** Prefab runs anything inside `{{ }}` when text is placed directly in a component or in chart data, and that can expose page values (*proven*). So:
@@ -264,7 +268,8 @@ Validation errors from FastMCP name the wrong field (*proven*) but do not sugges
 7. Each section kind builds; bad counts and unknown ids are refused; two different plans give different pages.
 8. Damaged files, failed saves, simultaneous clicks, two edits at once, and removal effects on sections.
 
-9. The room gets every work in order, goes dark after a deletion, and may be framed only by our page. Every work stays in view, unstretched and apart, for difficult walls and window shapes. Only a pressed button moves the visitor (these need Node and are skipped without it).
+9. The room gets every work in order, goes dark after a deletion, and may be framed only by our page. Every work stays in view, unstretched and apart, for difficult walls and window shapes. Only a pressed button moves the visitor. The room draws or rests by the browser's latest report (these need Node and are skipped without it).
+10. Found paintings appear only during a run, without repeats, and a slow, failed or invented picture changes nothing. Status, Stop and messages are never inside the part that can be hidden. Text colours have a contrast of at least 4.5 to 1 in every mood.
 
 **Agent tests with a scripted fake model:** step limit, repeated call, unknown tool, attempt to approve, rate limit, cancel, and no key in any log.
 
@@ -301,7 +306,9 @@ The second test prompt is: "Create an exhibition called *Moonlight* with five qu
    *Result, 26 December 2026: passed.* My own attacks: 25,767 random tool calls, more than 2,000 rounds of overlapping clicks, runs and lost connections, 94 hard kills during saves, raw junk to both servers, and about 35 hostile live prompts. Astra tested the reliability and reported 13 problems. Neon attacked a copy and reported 19. Two advisors then reviewed the code. No painting ever came down without a click, no file was ever left half-written, and no text ran as code. Fixed: the page could show an old, deleted or wrong exhibition after a lost answer or a late one; "the second painting" could mean another one if the wall had changed elsewhere; a warning about an uncertain save could disappear; the curator said "I brought it back" and opened something else; it completed artists' names from memory, because the search left them out; `moon < wind > rain` lost a word; one long word widened the page; right-to-left texts stood on the wrong side. Logs and the full list: `logs/step5`.
    *Still weak:* labels are written by a model, so a detail that the museum does not mention can still slip in. The page says "AI-written label" for that reason. Prefab's carousel buttons have no names for a screen reader. Safari, Firefox and slow computers were not checked.
 6. **Polish the page.** Improve how the studio looks and feels, before anything is published.
-   *Pass:* to be agreed at the start of the step.
+   *Pass:* the four choices of the user are built (a panel that folds away, paintings as they are found, the request in the dark room, a classic serif); nothing scrolls sideways from 320 to 1920 pixels; all tests pass; no open review finding.
+   *Result, 26 December 2026: passed.* Checked in Chrome: five widths, a phone, the panel open and hidden, an approved swap, Stop, visitor mode, an impossible theme, 300 saved exhibitions, very long and right-to-left titles, no WebGL, reduced motion and the keyboard. Two advisors reviewed the code. Fixed: slow pictures could hold up Stop and shutdown, and could restart the museum server; Stop and messages scrolled away on phones; paintings from a refused attempt stayed lit; a decision waiting in another exhibition was hidden with the panel; "not accepted" was said about clicks that may have worked; the "size unknown" mark was missing on the buttons. The user found the status too easy to miss, so it became the large sign. The room could also freeze when the browser sent two reports at once; it now obeys the last one. Logs: `logs/step6`.
+   *Still weak:* a screen reader is not told when the status changes, because Prefab offers no way to mark such a region. After "Hide", the keyboard starts again at the top of the page. Safari and Firefox were not checked.
 7. **Submit.** README with the tool list, saved logs, test output, screenshots, video.
 
 ## 11. The video (about 3 minutes)

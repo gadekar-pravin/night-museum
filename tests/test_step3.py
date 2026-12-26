@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+import threading
 import time
 
 import pytest
@@ -10,6 +11,7 @@ from starlette.testclient import TestClient
 
 import agent
 import layouts
+import museum_api
 import museum_server as server
 import store
 import studio as web
@@ -110,12 +112,12 @@ def test_missing_facts_are_said_plainly(world):
 @pytest.mark.parametrize("years", [[0, .76, .865, .87, 1], [.5] * 8, [0, 0, 0, 1, 1, 1, 1, 1], [0, 1], [.5]])
 def test_dots_on_the_timeline_never_cover_each_other(years):
     out = layouts.spread(years)
-    assert all(b - a >= .0499 for a, b in zip(out, out[1:])) and 0 <= out[0] and out[-1] <= 1
+    assert all(b - a >= .0899 for a, b in zip(out, out[1:])) and 0 <= out[0] and out[-1] <= 1
 
 
 def test_one_year_does_not_break_the_timeline():
     page = show(make(sections=[section("timeline")])).structured_content
-    assert {n["style"]["left"] for n in nodes(page["view"], "Div") if "left" in (n.get("style") or {})} == {"50.0%", "55.0%", "60.0%"}
+    assert {n["style"]["left"] for n in nodes(page["view"], "Div") if "left" in (n.get("style") or {})} == {"50.0%", "59.0%", "68.0%"}
 
 
 def test_the_model_gets_a_short_answer_not_the_page():
@@ -483,10 +485,10 @@ def test_a_restarted_studio_sends_a_new_wall_and_the_page_keeps_the_warning(stud
 def test_a_theme_is_one_click_and_a_refused_request_keeps_the_words():
     page = web.shell({"now": {}, "show": None, "stage": None}, TOKEN).to_json()
     themes = [b for b in nodes(page["view"], "Button") if b["label"] in web.EXAMPLES]
-    assert len(themes) == 6 and all(" " not in b["label"] and '"/ui/ask"' in json.dumps(b["onClick"]) for b in themes)
-    form = nodes(page["view"], "Form")[0]
-    assert "$result.now.notice ? prompt : ''" in json.dumps(form["onSubmit"])
-    assert [(b["label"], b["buttonType"]) for b in nodes(form, "Button")] == [("Stop", "button"), ("Ask the curator", "submit")]
+    assert {b["label"] for b in themes} == set(web.EXAMPLES) and all(" " not in b["label"] and '"/ui/ask"' in json.dumps(b["onClick"]) for b in themes)
+    for form in nodes(page["view"], "Form"):  # one in the dark room, one in the panel
+        assert "$result.now.notice ? prompt : ''" in json.dumps(form["onSubmit"])
+        assert [(b["label"], b["buttonType"]) for b in nodes(form, "Button")] == [("Ask the curator", "submit")]
 
 
 def test_a_reload_catches_up(studio):
@@ -497,7 +499,7 @@ def test_a_reload_catches_up(studio):
         for _ in range(200):
             if len(s.events) == 2:
                 break
-            time.sleep(0.01)
+            threading.Event().wait(0.01)  # the pretend museum switches time.sleep off
         page = c.get("/").text
         assert "Make Monsoon" in page and "create_exhibition" in page
         post(c, "stop")
@@ -886,3 +888,159 @@ def test_starting_reads_only_what_waits(studio):
 def test_messages_are_for_people():
     assert web.plain("It is damaged. Do not try to overwrite it. Tell the user to repair or remove it; see data/previous/x.json.") == "It is damaged. Repair or remove it; see data/previous/x.json."
     assert web.plain("Not confirmed. Do not try again yet. Call a or b to check, then tell the user to check disk space.") == "Not confirmed. Check disk space."
+
+
+# ---------- the new page (step 6) ----------
+def looking(s, *searches):
+    """A run that is still thinking after these searches."""
+    s.model = Slow(says(None, *(("search_art", {"query": q}) for q in searches)))
+
+
+def wait_for(ready):
+    for _ in range(400):
+        if ready():
+            return
+        threading.Event().wait(0.01)
+    raise AssertionError("it never happened")
+
+
+def test_found_paintings_appear_while_the_curator_works(studio):
+    s, app = studio(says("x"))
+    looking(s, "rain", "clouds", "quantum computing")
+    with app as c:
+        post(c, "ask", prompt="Rain")
+        wait_for(lambda: len(s.events) == 3)
+        found = c.get("/ui/now").json()["now"]["found"]
+        assert [f["line"] for f in found] == ["rain: 14 paintings in the museum"]  # the second search found nothing new, the third nothing at all
+        assert [w["id"] for w in found[0]["works"]] == list(range(1, 10)) and not any(w["chosen"] for w in found[0]["works"])
+        wait_for(lambda: 3 in s.prints)
+        assert c.get("/ui/now").json()["now"]["found"][0]["works"][2]["image"] == "/found/3.jpg?ready"
+        r = c.get("/found/3.jpg?ready")
+        assert r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8" and not (store.DATA / "images").exists()  # nothing is saved
+        s.heard({"event": "model", "thoughts": "", "calls": [{"tool": "create_exhibition", "args": plan()}]})
+        assert [w["id"] for w in s.found[0]["works"] if w["chosen"]] == [w["id"] for w in plan()["works"]]
+        post(c, "stop")
+        assert finish(c)["now"]["found"] == []
+
+
+def test_a_picture_that_fails_never_disturbs_the_curator(studio, monkeypatch):
+    s, app = studio(says("x"))
+    looking(s, "rain")
+    real = museum_api.download
+    monkeypatch.setattr(museum_api, "download", lambda url, *a: real(url, *a) if url.startswith(museum_api.API) else (500, b""))
+    with app as c:
+        post(c, "ask", prompt="Rain")
+        wait_for(lambda: len(s.tried) == 9)
+        client = s.museum.client
+        for i in ("3", "999", "0" * 5000, "x"):  # broken, never found, absurd, not a number
+            r = c.get(f"/found/{i}.jpg")
+            assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg") and r.headers["cache-control"] == "no-store"
+        assert s.museum.client is client and s.running and not s.prints
+        post(c, "stop")
+        finish(c)
+
+
+def test_slow_pictures_hold_up_nothing(studio, monkeypatch):
+    """Not the page, not Stop, not the next request, and a lost connection is not restarted for them."""
+    s, app = studio(says("x"))
+    looking(s, "rain")
+    real, go, asked = museum_api.download, threading.Event(), []
+
+    def slow(url, *a):
+        if not url.startswith(museum_api.API):
+            asked.append(url)
+            go.wait(20)
+        return real(url, *a)
+    monkeypatch.setattr(museum_api, "download", slow)
+    with app as c:
+        post(c, "ask", prompt="Rain")
+        wait_for(lambda: len(asked) == 3)
+        started = time.monotonic()
+        assert c.get("/found/1.jpg").headers["content-type"].startswith("image/svg")
+        post(c, "stop")
+        finish(c)
+        assert time.monotonic() - started < 5 and len(asked) == 3
+        go.set()
+        s.model = Script(says("Fine"))
+        post(c, "ask", prompt="Again")
+        assert finish(c)["now"]["answer"] == "Fine"
+
+
+@pytest.mark.parametrize("args", [{}, {"works": None}, {"works": [None, 3, {"id": "4"}, {"id": True}, {}]}, {"add": "all", "add_id": "7"}, {"works": {"id": 3}}])
+def test_odd_arguments_from_the_model_choose_nothing(args):
+    assert web.picks(args) == set() and isinstance(web.short(args), str)
+
+
+def test_the_log_line_is_readable():
+    line = web.short(plan() | {"base_revision": 2})
+    assert "3 works" in line and "base_revision: 2" in line and "[{" not in line and len(web.short({"x": "y" * 900})) == 163
+
+
+def test_at_most_forty_paintings_are_considered(studio):
+    s, _ = studio(says("x"))
+    for k in range(6):
+        s.consider("rain", json.dumps({"total": 60, "works": [{"id": k * 10 + i, "title": "T"} for i in range(10)]}))
+    s.consider("odd", "not json")
+    s.consider("odd", "[1]")
+    assert sum(len(f["works"]) for f in s.found) == 40 and len(s.found) == 4
+
+
+def test_fonts_come_from_our_own_folder(studio):
+    _, app = studio(says("x"))
+    names = set(re.findall(r"url\(/fonts/([a-z-]+)\.woff2\)", web.layouts.CSS + (web.HERE / "room.html").read_text()))
+    with app as c:
+        assert names and all(c.get(f"/fonts/{n}.woff2").content[:4] == b"wOF2" for n in names)
+        assert c.get("/fonts/..%2Fpage.woff2").status_code == 404 and c.get("/fonts/none.woff2").status_code == 404
+    assert "http" not in re.sub(r"/\*.*?\*/", "", web.layouts.CSS, flags=re.S)
+
+
+def test_what_needs_attention_is_never_inside_the_panel():
+    view = web.shell({"now": {}, "show": None, "stage": None}, TOKEN).to_json()["view"]
+    [bar] = [n for n in nodes(view, "Div") if n.get("cssClass") == "nm-now"]
+    for part in ("{{ now.status }}", "{{ now.notice }}", '"Stop"', "A change waits for your decision", "The studio is not answering", "no clear answer"):
+        assert part in json.dumps(bar), part
+    for n in nodes(view, "Div"):
+        assert n.get("cssClass") not in ("nm-desk", "nm-strip") or "nm-now" not in json.dumps(n)
+
+
+def test_a_decision_that_waits_elsewhere_is_said(studio):
+    ex = make()
+    call("remove_work", exhibition_id=ex["id"], base_revision=1, work_id=ex["works"][0]["id"], reason="Too calm")
+    s, app = studio(says("x"))
+    with app as c:
+        c.get("/")
+        assert s.snapshot()["now"]["waiting"] is None  # it is the one on the wall
+        s.darken()
+        assert s.snapshot()["now"]["waiting"]["id"] == ex["id"]
+
+
+def test_refused_choices_go_dark(studio):
+    s, _ = studio(says("x"))
+    s.consider("rain", json.dumps({"total": 9, "works": [{"id": i, "title": "T"} for i in range(1, 6)]}))
+    lit = lambda: {w["id"] for f in s.found for w in f["works"] if w["chosen"]}
+    pick = lambda *ids: s.heard({"event": "model", "thoughts": "", "calls": [{"tool": "create_exhibition", "args": {"works": [{"id": i} for i in ids]}}]})
+    pick(1, 2)
+    assert lit() == {1, 2}
+    s.heard({"event": "tool", "tool": "create_exhibition", "args": {"works": [{"id": 1}, {"id": 2}]}, "ok": False, "result": "No"})
+    assert lit() == set()
+    pick(2, 3)
+    s.heard({"event": "model", "thoughts": "", "calls": []})
+    assert lit() == {2, 3}
+
+
+def contrast(a, b):
+    def light(c):
+        r, g, b = (int(c[i:i + 2], 16) / 255 for i in (1, 3, 5))
+        r, g, b = (x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in (r, g, b))
+        return .2126 * r + .7152 * g + .0722 * b
+    one, two = sorted((light(a), light(b)), reverse=True)
+    return (one + .05) / (two + .05)
+
+
+@pytest.mark.parametrize("mood", ["ember", "indigo", "moss", "ivory", "charcoal"])
+def test_every_mood_is_easy_to_read(mood):
+    rule = re.search(rf"\.nm-{mood}, [^{{]+{{(.+?)}}", web.layouts.CSS)[1]
+    c = dict(re.findall(r"--([a-z-]+): (#[0-9a-f]{6})", rule))
+    for ink, ground in (("ink", "wall"), ("soft", "wall"), ("accent-light", "wall"), ("lamp", "night")):
+        assert contrast(c[ink], c[ground]) >= 4.5, (ink, ground)
+    assert min(contrast(x, c["night"]) for x in ("#efece4", "#b9b6bd", "#ffab84", "#f2eee5", "#bab5aa")) >= 4.5

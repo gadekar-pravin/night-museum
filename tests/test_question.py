@@ -209,3 +209,26 @@ def test_the_page_shows_the_question_above_everything(world):
     assert [n["name"] for n in nodes(page["view"], "Slot")] == ["question", "stage"]
     buttons = nodes(ask().structured_content["view"], "Button")
     assert [b["label"] for b in buttons] == ["Pick this one", "Pick this one", "Let the curator choose"]
+
+
+# ---------- the tool log and the design line ----------
+def test_the_log_shows_plain_words_and_the_real_call(world, studio):
+    s, app = studio(says(None, ("search_art", {"query": "rain", "limit": 5}), ("search_art", {"query": "quantum computing"})), says("Done."))
+    with app as c:
+        post(c, "ask", prompt="Rain")
+        good, bad = finish(c)["now"]["events"]
+    assert (good["title"], good["call"]) == ("Searched the museum", 'search_art(query: "rain", limit: 5)') and json.loads(good["sent"]) == {"query": "rain", "limit": 5}
+    assert good["got"].startswith('{"note"') and len(good["got"]) <= 1203 and good["at"].endswith(" s")
+    assert bad["title"] == "Searching the museum did not work" and not bad["ok"] and "No open-licence paintings" in bad["result"]
+
+
+def test_every_tool_has_plain_words():
+    async def go():
+        async with Client(server.mcp) as c:
+            return {t.name for t in await c.list_tools() if not agent.page_only(t)}
+    assert asyncio.run(go()) == set(web.DOING) == set(web.DONE)
+
+
+def test_the_design_line_names_each_kind_once():
+    kinds = lambda *k: web.layouts.design([{"kind": x} for x in k])
+    assert kinds("journey").endswith(": a journey.") and kinds("journey", "spotlight", "journey", "timeline").endswith(": a journey, a spotlight and a timeline.")

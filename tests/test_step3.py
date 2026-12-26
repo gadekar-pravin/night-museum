@@ -973,7 +973,7 @@ def test_odd_arguments_from_the_model_choose_nothing(args):
 
 def test_the_log_line_is_readable():
     line = web.short(plan() | {"base_revision": 2})
-    assert "3 works" in line and "base_revision: 2" in line and "[{" not in line and len(web.short({"x": "y" * 900})) == 163
+    assert "works: 3 items" in line and 'title: "Monsoon"' in line and "base_revision: 2" in line and "[{" not in line and len(web.short({"x": "y" * 900})) == 163
 
 
 def test_at_most_forty_paintings_are_considered(studio):

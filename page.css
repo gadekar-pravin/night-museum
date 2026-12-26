@@ -100,7 +100,7 @@ html:has(.nm-zoom) { overflow: hidden; }
 .nm-studio .nm-close { grid-row: 2; justify-self: end; margin: .6rem 1.3rem .2rem; height: 2.4rem; padding: 0 1.2rem; background: #0b0c11; color: #f6f4ee; border: 1px solid #ffffff66; }
 .nm-studio .nm-close:hover { background: var(--brass); color: #1c1405; border-color: var(--brass); }
 
-.nm-effect, .nm-note, .nm-facts, .nm-label, .nm-about, .nm-caption, .nm-dim, .nm-lead, .nm-reason, .nm-name, .nm-said > span, .nm-event > *, .nm-saved > div > * { display: block; }
+.nm-effect, .nm-note, .nm-facts, .nm-label, .nm-about, .nm-caption, .nm-dim, .nm-lead, .nm-reason, .nm-name, .nm-said > span, .nm-event > span, .nm-saved > div > * { display: block; }
 
 /* placards */
 .nm-placard { position: relative; z-index: 1; --faded: #5c4728; --foreground: var(--print); --muted-foreground: var(--faded); --border: #c9b68d; background: radial-gradient(120% 120% at 50% 40%, #f4ebd3 55%, #e3d1a6); color: var(--print); padding: 1.7rem 1.75rem .9rem; width: 100%; max-width: 30rem; box-shadow: 0 .3rem 1rem #0005; }
@@ -212,9 +212,17 @@ html:has(.nm-zoom) { overflow: hidden; }
 .nm-themes button { height: 2.4rem; padding: 0 .95rem; }
 .nm-themes button:hover, .nm-saved button:hover, .nm-working button:hover, .nm-strip > button:hover { background: var(--lamp); color: var(--night); border-color: var(--lamp); }
 .nm-fold { color: #c5c3c9; }
-.nm-event { padding: 0 0 .9rem; font-size: .88rem; line-height: 1.5; overflow-wrap: anywhere; }
-.nm-tool { font-weight: 600; color: var(--lamp); }
-.nm-bad .nm-tool { color: #ffab84; }
+/* the tool log: what happened in plain words, then the real call, then the answer */
+.nm-event { padding: .85rem 0 .3rem; border-top: 1px solid #ffffff1f; font-size: .9rem; line-height: 1.5; overflow-wrap: anywhere; }
+.nm-step-head { display: flex !important; align-items: baseline; justify-content: space-between; gap: 1rem; }
+.nm-step-head small { flex: none; color: #c9c7d0; font-variant-numeric: tabular-nums; }
+.nm-did { font-weight: 600; font-size: 1rem; color: #f6f4ee; }
+.nm-call { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .8rem; color: var(--lamp); margin: .25rem 0 .4rem; }
+.nm-got { color: #d6d4dc; }
+.nm-bad .nm-did { color: #ffab84; }
+.nm-event button { padding: .35rem 0 .5rem; font-size: .82rem; font-weight: 500; color: #c9c7d0; }
+.nm-event small { color: #c9c7d0; }
+.nm-raw { display: block; max-height: 14rem; overflow: auto; white-space: pre-wrap; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .74rem; line-height: 1.5; color: #e6e4ea; background: #ffffff0f; padding: .6rem .7rem; margin: .2rem 0 .7rem; }
 .nm-dim { color: #b9b6bd; font-size: .88rem; line-height: 1.5; overflow-wrap: anywhere; }
 .nm-said > span { font-family: var(--display); font-style: italic; font-weight: 500; font-size: 1.24rem; line-height: 1.34; overflow-wrap: anywhere; }
 .nm-notice { background: var(--brass); color: #251a05; padding: .8rem 1rem; font-size: .95rem; line-height: 1.5; overflow-wrap: anywhere; }

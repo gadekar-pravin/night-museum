@@ -224,6 +224,15 @@ def question(choice: dict) -> PrefabApp:
 
 
 # ---------- the whole page ----------
+NAMES = {"journey": "a journey", "face_to_face": "a face-to-face", "timeline": "a timeline", "colour_story": "a colour story", "spotlight": "a spotlight"}
+
+
+def design(sections: list[dict]) -> str:
+    """The plan that the curator made for this page, in words."""
+    *most, last = dict.fromkeys(NAMES[s["kind"]] for s in sections)
+    return f"The curator designed this page for these paintings: {', '.join(most) + ' and ' if most else ''}{last}."
+
+
 def build(ex: dict, card: dict | None = None) -> PrefabApp:
     works = {w["id"]: w for w in ex["works"]}
     placed = {i for s in ex["sections"] for i in s["work_ids"]}
@@ -233,6 +242,7 @@ def build(ex: dict, card: dict | None = None) -> PrefabApp:
             with Div(css_class="nm-title"):
                 H1("{{ show.title }}")
                 Text("{{ show.count }} from the open collection of the Cleveland Museum of Art. Version {{ show.revision }}.", css_class="nm-facts")
+                Text(design(ex["sections"]), css_class="nm-facts")
             for n, s in enumerate(ex["sections"]):
                 with Div(css_class=f"nm-section nm-{s['kind']}"):
                     H2(f"{{{{ show.sections.s{n}.heading }}}}")

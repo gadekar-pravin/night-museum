@@ -26,7 +26,7 @@ import uvicorn
 from dotenv import load_dotenv
 from prefab_ui.actions import Fetch, SetInterval, SetState
 from prefab_ui.app import PrefabApp
-from prefab_ui.components import (H1, H2, H3, Button, Div, Embed, Form, Image, Input, Loader, Link, Row, Slot, Small, Span, Svg, Switch, Text)
+from prefab_ui.components import (H1, H2, H3, Accordion, AccordionItem, Button, Div, Embed, Form, Image, Input, Loader, Link, Row, Slot, Small, Span, Svg, Switch, Text)
 from prefab_ui.components.control_flow import Else, ForEach, If
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -45,6 +45,8 @@ EXAMPLES = ["Monsoon", "Moonlight", "Winter", "Longing", "Love", "Solitude"]
 CHOICE_SECONDS = 120  # how long the curator waits for a pick
 DOING = {"ask_user": "Preparing a question for you", "search_art": "Searching the museum", "list_exhibitions": "Looking at the saved exhibitions", "get_exhibition": "Reading the exhibition", "show_exhibition": "Opening the exhibition",
          "create_exhibition": "Hanging the paintings", "update_exhibition": "Changing the exhibition", "swap_work": "Preparing a swap for you", "remove_work": "Preparing a change for you", "delete_exhibition": "Preparing a deletion for you"}
+DONE = {"ask_user": "Asked you a question", "search_art": "Searched the museum", "list_exhibitions": "Looked at the saved exhibitions", "get_exhibition": "Read the exhibition", "show_exhibition": "Put it on the wall",
+        "create_exhibition": "Saved a new exhibition", "update_exhibition": "Changed the exhibition", "swap_work": "Proposed a swap", "remove_work": "Proposed to take a work down", "delete_exhibition": "Proposed to delete the exhibition"}
 NO_PICTURE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 4" width="90" height="120"><rect width="3" height="4" fill="#8885"/></svg>'
 
 
@@ -120,8 +122,11 @@ def plain(text: str) -> str:
 
 def short(args: dict) -> str:
     """The arguments in one readable line. Lists are only counted, because the exhibition itself shows them."""
-    line = ", ".join(f"{len(v)} {k.replace('_', ' ')}" if isinstance(v, list) else f"{k}: {v if isinstance(v, (str, int)) else json.dumps(v, ensure_ascii=False)}" for k, v in args.items())
-    return line[:160] + ("..." if len(line) > 160 else "")
+    return cut(", ".join(f"{k}: {len(v)} items" if isinstance(v, list) else f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in args.items()), 160)
+
+
+def cut(text: str, most: int) -> str:
+    return text if len(text) <= most else text[:most].rstrip() + "..."
 
 
 def picks(args: dict) -> set:
@@ -134,6 +139,8 @@ def brief(tool: str, ok: bool, result: str) -> str:
     """One readable line for the log on the page. The full result is in the log file."""
     if not ok:
         return result[:400]
+    if tool == "show_exhibition":
+        return result.replace("The user now sees", "You now see").replace("The page also asks the user", "The page also asks you").replace("at revision", "in version").replace("_", " ")
     if tool == "ask_user":
         return result.split(". ")[0].replace("The user", "You") + "."
     try:
@@ -141,7 +148,7 @@ def brief(tool: str, ok: bool, result: str) -> str:
     except ValueError:
         return result[:200]
     if tool == "search_art":
-        return f"{r['total']} {'painting matches' if r['total'] == 1 else 'paintings match'}. First: " + "; ".join(w["title"] for w in r["works"][:3])
+        return f"{r['total']} {'painting matches' if r['total'] == 1 else 'paintings match'}. The first: " + "; ".join(cut(w["title"], 48) for w in r["works"][:3])
     if tool == "list_exhibitions":
         return f"{len(r['exhibitions'])} saved"
     if tool == "get_exhibition":
@@ -149,7 +156,7 @@ def brief(tool: str, ok: bool, result: str) -> str:
     if r.get("status") == "waiting_for_user":
         return "Waiting for your decision. Nothing has been taken down."
     if r.get("status") == "saved":
-        return f"Saved as {r['exhibition_id']}, version {r['revision']}, {r['works']} works"
+        return f"{r['works']} works saved as version {r['revision']}, in data/exhibitions/{r['exhibition_id']}.json"
     return result[:200]
 
 
@@ -333,7 +340,9 @@ class Studio:
     def heard(self, e: dict) -> None:
         """Turn log events into lines on the page."""
         if e["event"] == "tool":
-            self.events.append({"tool": e["tool"], "args": short(e["args"]), "result": brief(e["tool"], e["ok"], e["result"]), "ok": e["ok"]})
+            title = DONE.get(e["tool"], "Used a tool") if e["ok"] else f"{DOING.get(e['tool'], 'Using a tool')} did not work"
+            self.events.append({"title": title, "at": f"{round(e.get('t', 0))} s", "call": f"{e['tool']}({short(e['args'])})", "result": brief(e["tool"], e["ok"], e["result"]), "ok": e["ok"], "tool": e["tool"],
+                                "sent": cut(json.dumps(e["args"], ensure_ascii=False, indent=1), 3000), "got": cut(e["result"], 1200)})  # the whole answer is in the log file
             if e["tool"] == "search_art" and e["ok"]:
                 self.consider(e["args"].get("query"), e["result"])
             if not e["ok"] and picks(e["args"]):
@@ -551,19 +560,21 @@ def desk() -> None:
         with If("now.asked"):
             with Div(css_class="nm-log"):
                 H2("Tool log")
-                Text("{{ now.asked }}", css_class="nm-dim")
+                Text("Your request: {{ now.asked }}", css_class="nm-dim")
                 Text("{{ now.effort }}", css_class="nm-dim mb-3")
                 with ForEach("now.events"):
-                    with If("$item.ok"):
-                        with Div(css_class="nm-event"):
-                            Span("{{ $item.tool }}", css_class="nm-tool")
-                            Text("{{ $item.args }}", css_class="nm-dim")
-                            Text("{{ $item.result }}")
-                    with Else():
-                        with Div(css_class="nm-event nm-bad"):
-                            Span("{{ $item.tool }} did not work", css_class="nm-tool")
-                            Text("{{ $item.args }}", css_class="nm-dim")
-                            Text("{{ $item.result }}")
+                    with Div(css_class="nm-event nm-{{ $item.ok ? 'good' : 'bad' }}"):
+                        with Div(css_class="nm-step-head"):
+                            Text("{{ $index + 1 }}. {{ $item.title }}", css_class="nm-did")
+                            Small("{{ $item.at }}")
+                        Text("{{ $item.call }}", css_class="nm-call")
+                        Text("{{ $item.result }}", css_class="nm-got")
+                        with Accordion():
+                            with AccordionItem("Exact call and answer"):
+                                Small("Sent to {{ $item.tool }}")
+                                Text("{{ $item.sent }}", css_class="nm-raw")
+                                Small("Answer")
+                                Text("{{ $item.got }}", css_class="nm-raw")
         with If("now.saved.length > 0"):
             with Div(css_class="nm-list"):
                 H2("Saved exhibitions")

@@ -21,8 +21,8 @@ ID_PATTERN = r"^[a-z0-9-]{1,40}-[0-9a-f]{8}$"
 MIN_WORKS, MAX_WORKS, MAX_SECTIONS = 2, 8, 5
 
 Mood = Literal["ember", "indigo", "moss", "ivory", "charcoal"]
-Kind = Literal["journey", "face_to_face", "timeline", "colour_story", "spotlight"]
-COUNTS = {"journey": (2, 8), "face_to_face": (2, 2), "timeline": (2, 8), "colour_story": (1, 8), "spotlight": (1, 1)}
+Kind = Literal["journey", "face_to_face", "timeline", "colour_story", "spotlight", "scale_story", "catalogue"]
+COUNTS = {"journey": (2, 8), "face_to_face": (2, 2), "timeline": (2, 8), "colour_story": (1, 8), "spotlight": (1, 1), "scale_story": (2, 8), "catalogue": (2, 8)}
 
 
 # A real tag only. "moon < wind > rain" and "a<b and c>d" are words.
@@ -160,6 +160,46 @@ def after(ex: dict) -> dict:
     return ex | {"works": [w for w in works if w], "sections": c["sections"] or sections_without(ex, c["work_id"]), "change": None}
 
 
+CHARTS = {"scale_story": (2, "size chart", "known sizes", lambda w: w["width_m"] and w["height_m"]), "colour_story": (3, "lightness chart", "known colours", lambda w: w["palette"])}
+
+
+def has_chart(s: dict, works: dict) -> bool:
+    """A chart needs enough works with known values. The page and the approval card both ask here."""
+    if s["kind"] not in CHARTS:
+        return False
+    need, _, _, known = CHARTS[s["kind"]]
+    return sum(bool(known(works[i])) for i in s["work_ids"]) >= need
+
+
+def chart_changes(ex: dict, new: dict) -> list[str]:
+    """Charts that come or go with the change, in sections that stay."""
+    before, later, c, out = {w["id"]: w for w in ex["works"]}, {w["id"]: w for w in new["works"]}, ex["change"], []
+    for n, s in enumerate(ex["sections"], 1):
+        ids = [c["new"]["id"] if c["new"] and i == c["work_id"] else i for i in s["work_ids"] if c["new"] or i != c["work_id"]]
+        had, has = has_chart(s, before), len(ids) >= COUNTS[s["kind"]][0] and has_chart(s | {"work_ids": ids}, later)
+        if len(ids) >= COUNTS[s["kind"]][0] and had != has:
+            need, chart, known, _ = CHARTS[s["kind"]]
+            out.append(f"Section {n} '{s['heading']}' " + (f"gets a {chart}, because {need} of its works now have {known}." if has else f"loses its {chart}, because it needs {need} works with {known}."))
+    return out
+
+
+def by_date(ids: list[int], works: dict) -> list[int]:
+    """The order of a timeline: by year, and works without a year at the end."""
+    return sorted((i for i in ids if works[i]["year"] is not None), key=lambda i: works[i]["year"]) + [i for i in ids if works[i]["year"] is None]
+
+
+def moved_in_time(ex: dict, new: dict) -> list[str]:
+    """A timeline hangs by date, so a swapped work may stand somewhere else in it."""
+    old, fresh, out = ex["change"]["work_id"], ex["change"]["new"]["id"], []
+    before, later = {w["id"]: w for w in ex["works"]}, {w["id"]: w for w in new["works"]}
+    for n, s in enumerate(ex["sections"], 1):
+        if s["kind"] == "timeline" and old in s["work_ids"]:
+            after_swap = by_date([fresh if i == old else i for i in s["work_ids"]], later)
+            if [fresh if i == old else i for i in by_date(s["work_ids"], before)] != after_swap:
+                out.append(f"Section {n} '{s['heading']}' is ordered by date, so the new work stands in another place there.")
+    return out
+
+
 def effects(ex: dict) -> list[str]:
     """Everything the waiting change does, in plain words for the approval card."""
     c = ex["change"]
@@ -167,13 +207,13 @@ def effects(ex: dict) -> list[str]:
         return [f"All {len(ex['works'])} works come down and the exhibition leaves the list.", f"A copy stays in data/previous/{ex['id']}.json."]
     new, out = after(ex), []
     if c["action"] == "swap":
-        out.append("The new work takes the same place on the wall and on the page.")
+        out.append("The new work takes the same place on the wall and is in the same sections.")
         for n, (old, s) in enumerate(zip(ex["sections"], new["sections"]), 1):
             if old["heading"] != s["heading"]:
                 out.append(f"Section {n} '{old['heading']}' will be called '{s['heading']}'.")
             if old["note"] != s["note"]:
                 out.append(f"The text of section {n} will be: {s['note']}" if s["note"] else f"Section {n} loses its text: {old['note']}")
-        return out
+        return out + moved_in_time(ex, new) + chart_changes(ex, new)
     left = [len([i for i in s["work_ids"] if i != c["work_id"]]) for s in ex["sections"]]
     least = [COUNTS[s["kind"]][0] for s in ex["sections"]]
     for n, (s, now, need) in enumerate(zip(ex["sections"], left, least), 1):
@@ -181,11 +221,14 @@ def effects(ex: dict) -> list[str]:
             out.append(f"Section {n} '{s['heading']}' also goes, because it needs {need} work{'s' if need > 1 else ''}.")
         elif now < len(s["work_ids"]):
             out.append(f"Section {n} '{s['heading']}' keeps its text and its other {now} work{'s' if now > 1 else ''}.")
+    out += chart_changes(ex, new)
     if all(now < need for now, need in zip(left, least)):
         out.append("One carousel of the remaining works replaces the page.")
     placed = lambda e: {i for s in e["sections"] for i in s["work_ids"]}
     out += [f"'{w['title']}' stays on the wall but is in no section." for w in new["works"] if w["id"] in placed(ex) - placed(new)]
-    return out or ["The page stays as it is, because no section shows this work."]
+    if not out:  # it hangs only below the sections
+        out.append("The sections stay as they are. The work leaves 'Also on the wall'" + (", and that part goes with it." if len(ex["works"]) - len(placed(ex)) == 1 else " below them."))
+    return out
 
 
 def patiently(action, *args):

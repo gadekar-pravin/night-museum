@@ -24,10 +24,16 @@ from pathlib import Path
 
 import uvicorn
 from dotenv import load_dotenv
-from prefab_ui.actions import Fetch, SetInterval, SetState
+from prefab_ui.actions import Fetch, Focus, SetInterval, SetState, ToggleState
 from prefab_ui.app import PrefabApp
-from prefab_ui.components import (H1, H2, H3, Accordion, AccordionItem, Button, Div, Embed, Form, Image, Input, Link, Row, Slot, Small, Span, Svg, Switch, Text)
+from prefab_ui.components import (
+    H1, H2, H3, Alert, Badge, Button, Card, CardContent, CardDescription,
+    CardFooter, CardHeader, Column, Dialog, Div, Embed, Form, Grid, Image,
+    Input, Kbd, Link, Loader, Row, Separator, Slot, Small, Span, Svg, Switch,
+    Tab, Tabs, Text,
+)
 from prefab_ui.components.control_flow import Else, ForEach, If
+from prefab_ui.use import Use
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -477,8 +483,8 @@ class Studio:
 
 # ---------- the page ----------
 def asking(prompt: str) -> list:
-    """A notice in the answer means that the request was not accepted, so the typed words stay."""
-    return send("/ui/ask", [SetState("prompt", "{{ $result.now.notice ? prompt : '' }}")], prompt=prompt, seen="{{ now.version }}")
+    """A notice in the answer means that the request was not accepted, so the typed words stay. Otherwise switch to the live tool log."""
+    return send("/ui/ask", [SetState("prompt", "{{ $result.now.notice ? prompt : '' }}"), SetState("desk_tab", "{{ $result.now.notice ? desk_tab : 'log' }}")], prompt=prompt, seen="{{ now.version }}")
 
 
 FILLED = "show || now.asked || now.saved.length > 0"  # there is something to put in the panel
@@ -510,7 +516,9 @@ def bulletin(up_close: bool = False) -> None:
             with Div(css_class="nm-working"):
                 owl("nm-awake")
                 with Div(css_class="nm-doing"):
-                    Text("{{ now.status }}", css_class="nm-status")
+                    with Row(gap=2, align="center"):
+                        Text("{{ now.status }}", css_class="nm-status")
+                        Loader(variant="dots", size="sm")
                     with If("choice"):
                         if up_close:
                             Text("Close this painting to answer.")
@@ -519,33 +527,49 @@ def bulletin(up_close: bool = False) -> None:
                     Text("{{ now.effort }}. Most requests take one to two minutes.", css_class="nm-dim")
                 Button("Stop", variant="outline", on_click=send("/ui/stop"))
         notices(up_close)
+        elsewhere()
         if up_close:
-            elsewhere()
             with If("now.answer && now.answer != told"):  # only what the curator said since this painting was opened
                 Text("{{ now.answer }}", css_class="nm-short")
 
 
 def elsewhere() -> None:
     with If("now.waiting"):
-        with Div(css_class="nm-notice"):
+        with Alert(variant="warning", css_class="nm-notice"):
             Text("{{ now.waiting.title }}: a change waits for your decision.")
             Button("Open", size="sm", variant="ghost", disabled="{{ busy }}", aria_label="Open {{ now.waiting.title }}", on_click=[SetState("zoom", ""), *send("/ui/open", exhibition_id="{{ now.waiting.id }}")])
 
 
 def notices(up_close: bool = False) -> None:
     with If("lost"):
-        Div(css_class="nm-notice", children=[Text("The studio is not answering. Start it if needed, then reload this page.")])
+        Alert(variant="destructive", css_class="nm-notice", children=[Text("The studio is not answering. Start it if needed, then reload this page.")])
     with If("stale && !lost"):
-        Div(css_class="nm-notice", children=[Text("That click got no clear answer, and it may have worked. Look at the wall and the saved exhibitions first. If nothing changed, reload this page and try again.")])
+        Alert(variant="warning", css_class="nm-notice", children=[Text("That click got no clear answer, and it may have worked. Look at the wall and the saved exhibitions first. If nothing changed, reload this page and try again.")])
     with If("now.notice && now.notice != read"):
-        with Div(css_class="nm-notice"):
+        with Alert(variant="warning", css_class="nm-notice"):
             Text("{{ now.notice }}")
             Button("Close", size="sm", variant="ghost", aria_label="Close this message", on_click=SetState("read", "{{ now.notice }}"))
     with If("show.card"):
-        with Div(css_class="nm-notice"):
+        with Alert(variant="warning", css_class="nm-notice"):
             Text("A change waits for your decision. Nothing has been taken down yet." + (" Close this painting to see it." if up_close else ""))
             if not up_close:
                 Link("Show it", href="#decision", target="_self")
+
+
+def shortcuts_dialog() -> None:
+    """Keyboard shortcuts powered by PrefabApp.key_bindings."""
+    with Dialog(title="Keyboard shortcuts", description="Active on the main page outside text fields."):
+        Button("Shortcuts", size="sm", variant="ghost", css_class="nm-shortcuts-btn")
+        with Column(gap=3, css_class="nm-shortcuts-list"):
+            with Row(justify="between", align="center"):
+                Text("Toggle curator panel")
+                Kbd("[")
+            with Row(justify="between", align="center"):
+                Text("Step back to whole 3D wall")
+                Kbd("0")
+            with Row(justify="between", align="center"):
+                Text("Close painting up close")
+                Kbd("Esc")
 
 
 def how_it_works() -> None:
@@ -556,54 +580,71 @@ def how_it_works() -> None:
 
 
 def desk() -> None:
-    """The left side: the request, what the curator is doing, and the saved exhibitions."""
+    """The left side: the request, live tool log, and saved exhibitions in Prefab Tabs."""
     with Div(css_class="nm-desk"):
         with Div(css_class="nm-head"):
             H1("Night Museum")
             with If("now.visitor"):
-                Small("Visitor: read-only")
+                Badge("Visitor: read-only", variant="warning", css_class="nm-visitor-badge")
             how_it_works()
-            Button("Hide", size="sm", variant="ghost", css_class="nm-fold", aria_label="Hide this panel", on_click=SetState("panel", False))
-        with If("!now.running && show"):
-            request_form()
+            Button("Hide", id="nm-hide-panel", size="sm", variant="ghost", css_class="nm-fold", aria_label="Hide this panel", on_click=[ToggleState("panel"), Focus("nm-show-panel")])
         with If("now.answer"):
-            with Div(css_class="nm-said"):
-                with Div(css_class="nm-speaker"):
-                    owl()
-                    H2("The curator")
-                Text("{{ now.answer }}")
-        with If("!now.running && show"):
-            with Div():
-                H2("Pick a theme")
-                themes()
-        with If("now.asked"):
-            with Div(css_class="nm-log"):
-                H2("Tool log")
-                Text("Your request: {{ now.asked }}", css_class="nm-dim")
-                Text("{{ now.effort }}", css_class="nm-dim mb-3")
-                with ForEach("now.events"):
-                    with Div(css_class="nm-event nm-{{ $item.ok ? 'good' : 'bad' }}"):
-                        with Div(css_class="nm-step-head"):
-                            Text("{{ $index + 1 }}. {{ $item.title }}", css_class="nm-did")
-                            Small("{{ $item.at }}")
-                        Text("{{ $item.call }}", css_class="nm-call")
-                        Text("{{ $item.result }}", css_class="nm-got")
-                        with Accordion():
-                            with AccordionItem("Exact call and answer"):
-                                Small("Sent to {{ $item.tool }}")
-                                Text("{{ $item.sent }}", css_class="nm-raw")
-                                Small("Answer")
-                                Text("{{ $item.got }}", css_class="nm-raw")
-        with If("now.saved.length > 0"):
-            with Div(css_class="nm-list"):
-                H2("Saved exhibitions")
-                with ForEach("now.saved"):
-                    with Div(css_class="nm-saved"):
+            with Card(css_class="nm-said"):
+                with CardContent():
+                    with Div(css_class="nm-speaker"):
+                        owl()
+                        H2("The curator")
+                    Text("{{ now.answer }}")
+        with Tabs(name="desk_tab", value="curator", variant="line", css_class="nm-desk-tabs"):
+            with Tab("Curator", value="curator"):
+                with Column(gap=5, css_class="nm-tab-body"):
+                    with If("!now.running && show"):
+                        request_form()
+                    with If("!now.running && show"):
                         with Div():
-                            Text("{{ $item.title }}")
-                            Text("{{ $item.line }}", css_class="nm-dim")
-                        with If("!$item.damaged"):
-                            Button("Open", size="sm", variant="outline", disabled="{{ busy }}", aria_label="Open {{ $item.title }}", on_click=send("/ui/open", exhibition_id="{{ $item.id }}"))
+                            H2("Pick a theme")
+                            themes()
+                    shortcuts_dialog()
+            with Tab("Tool log", value="log"):
+                with Div(css_class="nm-log nm-tab-body"):
+                    with If("now.asked"):
+                        Text("Your request: {{ now.asked }}", css_class="nm-dim")
+                        Text("{{ now.effort }}", css_class="nm-dim mb-3")
+                        with ForEach("now.events"):
+                            with Card(css_class="nm-event nm-{{ $item.ok ? 'good' : 'bad' }}"):
+                                with CardContent():
+                                    with Div(css_class="nm-step-head"):
+                                        Text("{{ $index + 1 }}. {{ $item.title }}", css_class="nm-did")
+                                        Badge("{{ $item.at }}", variant="{{ $item.ok ? 'secondary' : 'destructive' }}", css_class="nm-time-badge")
+                                    Text("{{ $item.call }}", css_class="nm-call")
+                                    Text("{{ $item.result }}", css_class="nm-got")
+                                    with Dialog(title="{{ $item.tool }}", description="What the model sent and what it got back. Long text that ends in ... is cut here. The log file has all of it."):
+                                        Button("Call and answer", size="sm", variant="ghost", css_class="nm-raw-btn")
+                                        with Column(gap=2):
+                                            Small("Sent to {{ $item.tool }}")
+                                            Text("{{ $item.sent }}", css_class="nm-raw")
+                                            Small("Answer")
+                                            Text("{{ $item.got }}", css_class="nm-raw")
+                    with Else():
+                        Text("No tool calls yet in this session. Ask the curator to watch MCP tool calls live.", css_class="nm-dim")
+            with Tab("Saved", value="saved"):
+                with Div(css_class="nm-list nm-tab-body"):
+                    with If("now.saved.length > 0"):
+                        with ForEach("now.saved"):
+                            with Card(css_class="nm-saved-card"):
+                                with Div(css_class="nm-saved"):
+                                    with Div():
+                                        with Row(gap=2, align="center"):
+                                            Text("{{ $item.title }}")
+                                            with If("$item.waiting"):
+                                                Badge("Waiting", variant="warning", css_class="nm-saved-badge")
+                                            with If("$item.damaged"):
+                                                Badge("Damaged", variant="destructive", css_class="nm-saved-badge")
+                                        Text("{{ $item.line }}", css_class="nm-dim")
+                                    with If("!$item.damaged"):
+                                        Button("Open", size="sm", variant="outline", disabled="{{ busy }}", aria_label="Open {{ $item.title }}", on_click=send("/ui/open", exhibition_id="{{ $item.id }}"))
+                    with Else():
+                        Text("No saved exhibitions yet.", css_class="nm-dim")
 
 
 def strip() -> None:
@@ -611,24 +652,24 @@ def strip() -> None:
     with Div(css_class="nm-strip"):
         Span("Night Museum", css_class="nm-brand")
         with If("now.visitor"):
-            Small("Visitor: read-only")
+            Badge("Visitor: read-only", variant="warning", css_class="nm-visitor-badge")
         with If(FILLED):
-            Button("Show the curator", size="sm", variant="outline", on_click=SetState("panel", True))
+            Button("Show the curator", id="nm-show-panel", size="sm", variant="outline", on_click=[ToggleState("panel"), Focus("nm-hide-panel")])
         how_it_works()
-        elsewhere()
+        shortcuts_dialog()
         with If("now.answer"):
             Text("{{ now.answer }}", css_class="nm-short")
 
 
 def rehearsal(key: str, name: str) -> None:
-    with Div(css_class="nm-side"):
+    with Card(css_class="nm-side nm-rehearsal-card"):
         H3(name)
         Image(src=f"{{{{ show.card.{key}.image }}}}", alt=f"{{{{ show.card.{key}.title }}}}", css_class="nm-picture")
         with Div():
             Text(f"{{{{ show.card.{key}.title }}}}", css_class="nm-name")
             Text(f"{{{{ show.card.{key}.line }}}}", css_class="nm-facts")
             Text(f"{{{{ show.card.{key}.label }}}}", css_class="nm-label")
-            Small("AI-written label", css_class="nm-ai")
+            Use("nm-ai-badge")
 
 
 def approval_card() -> None:
@@ -638,21 +679,25 @@ def approval_card() -> None:
     with If("show.card"):
         with Div(css_class="nm-decision"):
             Svg('<svg xmlns="http://www.w3.org/2000/svg" id="decision" width="1" height="1"></svg>', width="1px", height="1px")  # the target of "Show it"; Prefab drops the id of a Div
-            with Div(css_class="nm-approval"):
-                H2("{{ show.card.question }}")
-                Text("{{ show.card.reason }}", css_class="nm-reason")
-                with If("show.card.down"):
-                    with Div(css_class="nm-rehearsal"):
-                        rehearsal("down", "On the wall now")
-                        with If("show.card.up"):
-                            rehearsal("up", "Proposed")
-                H3("If you say yes")
-                with ForEach("show.card.effects"):
-                    Text("{{ $item.text }}", css_class="nm-effect")
-                Text("Nothing has been taken down yet.", css_class="nm-effect")
-                with If("now.visitor"):
-                    Text("You are a visitor, so you cannot decide this.", css_class="nm-effect")
-                with Div(css_class="nm-choices"):
+            with Card(css_class="nm-approval"):
+                with CardHeader():
+                    Badge("Approval required", variant="warning", css_class="nm-approval-badge")
+                    H2("{{ show.card.question }}")
+                    CardDescription("{{ show.card.reason }}", css_class="nm-reason")
+                with CardContent():
+                    with If("show.card.down"):
+                        with Grid(columns=2, gap=6, css_class="nm-rehearsal"):
+                            rehearsal("down", "On the wall now")
+                            with If("show.card.up"):
+                                rehearsal("up", "Proposed")
+                    Separator(css_class="nm-approval-rule")
+                    H3("If you say yes")
+                    with ForEach("show.card.effects"):
+                        Text("{{ $item.text }}", css_class="nm-effect")
+                    Text("Nothing has been taken down yet.", css_class="nm-effect")
+                    with If("now.visitor"):
+                        Alert(variant="warning", css_class="nm-visitor-alert", children=[Text("You are a visitor, so you cannot decide this.", css_class="nm-effect")])
+                with CardFooter(css_class="nm-choices"):
                     Button("{{ show.card.yes }}", disabled="{{ busy || now.visitor }}", on_click=choose("approve"))
                     Button("Keep as it is", disabled="{{ busy || now.visitor }}", on_click=choose("reject"))
 
@@ -707,7 +752,7 @@ def close_up() -> None:
     with If("zoom"):
         with Div(css_class="nm-zoom"):
             bulletin(up_close=True)
-            Embed(url="/zoom#id={{ zoom }}", aria_label="The painting up close", css_class="nm-lens")
+            Embed(url="/zoom#id={{ zoom }}&from={{ zoom_from }}", aria_label="The painting up close", css_class="nm-lens")
             Button("Close", variant="outline", css_class="nm-close", aria_label="Close the painting", on_click=SetState("zoom", ""))
 
 
@@ -717,9 +762,12 @@ def step_to(work: str) -> list:
 
 
 def shell(first: dict, page_token: str) -> PrefabApp:
-    state = {"now": first["now"], "show": first["show"], "stage": first["stage"], "choice": first.get("choice"), "question": first.get("question"), "prompt": "", "panel": True, "real": False, "focus": "", "step": 0, "zoom": "", "told": "", "busy": False, "lost": False, "stale": False, "read": "", "page_token": page_token}
-    look = SetInterval(1000, while_="{{ true }}", on_tick=Fetch.get("/ui/now?seen={{ now.version }}&zoom={{ zoom }}", on_success=[*take(), SetState("zoom", "{{ $result.gone && $result.gone == zoom ? '' : zoom }}")], on_error=SetState("lost", True)))
-    with PrefabApp(title="Night Museum", mode="dark", state=state, css=[layouts.CSS], on_mount=look) as app:
+    state = {"now": first["now"], "show": first["show"], "stage": first["stage"], "choice": first.get("choice"), "question": first.get("question"), "prompt": "", "desk_tab": "log" if first["now"].get("running") else "curator", "panel": True, "real": False, "focus": "", "step": 0, "zoom": "", "zoom_from": "", "told": "", "busy": False, "lost": False, "stale": False, "read": "", "page_token": page_token}
+    follow = SetState("desk_tab", "{{ $result.now.running && !now.running && $result.now.seq > now.seq ? 'log' : desk_tab }}")  # a run that another tab started; a tab that the visitor picks during the run stays
+    look = SetInterval(1000, while_="{{ true }}", on_tick=Fetch.get("/ui/now?seen={{ now.version }}&zoom={{ zoom }}", on_success=[follow, *take(), SetState("zoom", "{{ $result.gone && $result.gone == zoom ? '' : zoom }}")], on_error=SetState("lost", True)))
+    shortcuts = {"Escape": SetState("zoom", ""), "[": SetState("panel", "{{ zoom ? panel : !panel }}"),  # beside a painting up close, its own keys count
+                 "0": [SetState("focus", "{{ zoom ? focus : '' }}"), SetState("step", "{{ zoom ? step : step + 1 }}")]}
+    with PrefabApp(title="Night Museum", mode="dark", state=state, defs=layouts.DEFS, key_bindings=shortcuts, css=[layouts.CSS], on_mount=look) as app:
         with Div(css_class="nm-studio"):
             with If(f"panel && ({FILLED})"):
                 desk()
@@ -784,8 +832,11 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
     async def choose(body):
         studio.choose(body.get("choice_id"), body.get("pick"))
 
-    def page(app: PrefabApp) -> HTMLResponse:
+    def page(app: PrefabApp, helper: str = "") -> HTMLResponse:
         html = app.html(renderer_mode="bundled")
+        if helper:  # one of our own files; the last </body>, because the renderer's code may hold that text too
+            start, end, rest = html.rpartition("</body>")
+            html = f'{start}<script type="module" src="{helper}"></script>{end}{rest}'
         policy = "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; frame-ancestors 'none'; form-action 'self'"
         return HTMLResponse(html, headers={"Cache-Control": "no-store", "Content-Security-Policy": policy})
 
@@ -793,7 +844,7 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
         return page(shell(studio.snapshot(), token))
 
     async def how_page(request):
-        return page(how.build())
+        return page(how.build(), "/tour.js")
 
     async def now(request):
         seen = request.query_params.get("seen", "")
@@ -834,7 +885,7 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
 
     async def drawing(request):
         path = HERE / "pictures" / f"{request.path_params['name']}.jpg"
-        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"}) if re.fullmatch(r"[a-z-]{1,40}", request.path_params["name"]) and path.is_file() else PlainTextResponse("Not found", status_code=404)
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"}) if re.fullmatch(r"[a-z0-9-]{1,40}", request.path_params["name"]) and path.is_file() else PlainTextResponse("Not found", status_code=404)
 
     async def font(request):
         path = HERE / "fonts" / f"{request.path_params['name']}.woff2"
@@ -848,7 +899,7 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
 
     return Starlette(
         routes=[Route("/", home), Route("/how", how_page), Route("/ui/now", now), Route("/img/{id}.jpg", image), Route("/found/{id}.jpg", considered), Route("/large/{id}.jpg", large), Route("/fonts/{name}.woff2", font), Route("/pictures/{name}.jpg", drawing),
-                Route("/ui/room", room), Route("/room", own("room.html", "text/html")), Route("/hang.js", own("hang.js", "text/javascript")), Route("/zoom", own("zoom.html", "text/html")), Route("/zoom.js", own("zoom.js", "text/javascript")), Route("/three.js", library),
+                Route("/ui/room", room), Route("/room", own("room.html", "text/html")), Route("/hang.js", own("hang.js", "text/javascript")), Route("/zoom", own("zoom.html", "text/html")), Route("/zoom.js", own("zoom.js", "text/javascript")), Route("/tour.js", own("tour.js", "text/javascript")), Route("/three.js", library),
                 *(Route(f"/ui/{name}", guarded(f), methods=["POST"]) for name, f in (("ask", ask), ("stop", stop), ("open", open_one), ("decide", decide), ("choose", choose)))],
         middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])], lifespan=lifespan)
 

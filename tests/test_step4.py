@@ -71,7 +71,7 @@ def test_the_room_stays_outside_the_part_that_is_replaced(studio):
     _, app = studio()
     shell = web.shell({"now": {}, "show": None, "stage": None}, "t").to_json()
     frame, lens = nodes(shell["view"], "Embed")
-    assert lens["url"] == "/zoom#id={{ zoom }}"
+    assert lens["url"] == "/zoom#id={{ zoom }}&from={{ zoom_from }}"
     told = dict(p.split("=", 1) for p in frame["url"].split("#")[1].split("&"))
     assert set(told) == {"id", "rev", "real", "focus", "step"}
     assert not nodes(show(make()).structured_content["view"], "Embed")

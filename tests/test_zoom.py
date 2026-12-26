@@ -135,12 +135,12 @@ def test_every_large_painting_can_be_opened_and_no_small_one():
             assert '"zoom"' in json.dumps(closer[0]["onClick"]) and closer[0]["ariaLabel"].startswith("Look closer at {{ show.works.w")
 
 
-def test_the_view_may_be_framed_only_by_our_page_and_takes_only_a_number(studio):
+def test_the_view_may_be_framed_only_by_our_page_and_takes_only_a_number_and_a_short_name(studio):
     _, app = studio()
     with app as c:
         r = c.get("/zoom")
         assert "frame-ancestors 'self'" in r.headers["content-security-policy"] and c.get("/zoom.js").status_code == 200
-    assert "innerHTML" not in r.text and r"/^#id=(\d{1,10})$/" in r.text
+    assert "innerHTML" not in r.text and r"/^#id=(\d{1,10})(?:&from=([a-z0-9]{0,8}))?$/" in r.text
 
 
 def test_the_view_closes_when_the_painting_is_taken_down(studio):

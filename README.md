@@ -21,7 +21,7 @@ Open http://127.0.0.1:8970 and pick a theme. A new exhibition takes one to two m
 
 - `uv run python studio.py --visitor` starts the same page read-only.
 - `uv run python agent.py "Monsoon"` runs the curator in the terminal.
-- The page "How it works" (`/how`) explains one request step by step.
+- The page "How it works" (`/how`) tells one real request as a story in nine steps, for people who are new to MCP.
 
 ## One prompt, three kinds of tools
 
@@ -60,13 +60,22 @@ The curator starts with the first five tools and `create_exhibition`. It gets th
 - **Errors that help.** Every tool error says what to do next. In the swap log, a search for "shipwreck" finds nothing, the error suggests another word, and the curator finds a painting with "storm sea".
 - **Keys.** The Gemini key stays in the studio process. The MCP server is started without it, and keys are removed from the logs.
 
+## Why Prefab
+
+The web UI — the studio shell (`studio.py`), the dynamically composed exhibition pages returned by `show_exhibition` (`layouts.py`), the interactive curator question returned by `ask_user`, and the `/how` explainer (`how.py`) — is built in Python with [Prefab](https://prefab.prefect.io) (`prefab-ui==0.22.0`). Three parts are our own JavaScript: the 3D room, the close-up view, and a small helper that moves the story on `/how` while you scroll.
+
+- **Seven curator-composed section kinds:** `journey` (`Carousel`, `Accordion`), `face_to_face` (`Grid`, `Card`), `timeline` (`HoverCard`), `colour_story` (`Svg`, `AreaChart`), `spotlight` (`Card`, `Metric`), `scale_story` (`BarChart`, `Metric`, `Card`), and `catalogue` (`Tabs`, searchable/sortable `DataTable` with row-click zoom).
+- **Live `Slot` swapping & `Define`/`Use` templates:** `show_exhibition` and `ask_user` return `PrefabApp` trees that mount into `Slot("stage")` and `Slot("question")` without restarting the 3D gallery, sharing reusable `Define`/`Use` templates across the page.
+- **Built-in Prefab Inspector:** Every exhibition displays component `Badge` chips and an **Inspect Prefab UI** `Dialog` with summary `Metric`s and a `DataTable` of the section plan and the Prefab components in each section. The list is read from the page that is really built; plain boxes and text are left out.
+- **Rich studio & explainer primitives:** `Tabs` (Curator / Tool log / Saved, auto-switching to Tool log during a run), `Card` + `Badge` + keyboard-accessible `Open` controls for saved exhibitions, `Card` + `Badge` + live `Progress` countdown in `ask_user`, `Card` + `Badge` + `Alert` for notices and approvals, `Dialog` for raw MCP tool payloads and keyboard shortcuts (`key_bindings`, `Kbd`, `Focus`, `ToggleState`), plus `Table`, `Accordion`, `Svg` and arrow keys on `/how`.
+
 ## Tests
 
 ```bash
 uv run pytest
 ```
 
-487 tests, without an LLM or the internet. They cover the tool contracts, permissions, approval, damaged files, simultaneous edits and the page. Output: [logs/final/tests.txt](logs/final/tests.txt).
+522 tests, without an LLM or the internet. They cover the tool contracts, permissions, approval, damaged files, simultaneous edits, and the Prefab UI. Output: [logs/final/tests.txt](logs/final/tests.txt).
 
 ## Files
 
@@ -75,7 +84,7 @@ uv run pytest
 | `museum_server.py`, `museum_api.py`, `store.py`, `approval.py` | MCP server: tools, museum search, files, signed decisions |
 | `agent.py` | The curator: the loop around Gemini, which finds its tools on the MCP server |
 | `studio.py`, `layouts.py`, `how.py`, `page.css` | The web page, made with Prefab |
-| `room.html`, `hang.js`, `zoom.html`, `zoom.js` | The 3D room and the close-up view |
+| `room.html`, `hang.js`, `zoom.html`, `zoom.js`, `tour.js` | The 3D room, the close-up view, and the scrolling on `/how` |
 | `logs/final/` | Logs and test output of this version. The other folders in `logs/` are from earlier steps |
 | [SPEC.md](SPEC.md) | The full specification, with corner cases and what is not proven |
 
@@ -87,4 +96,4 @@ uv run pytest
 
 ## Credits
 
-Paintings and texts: [Cleveland Museum of Art Open Access](https://www.clevelandart.org/open-access) (CC0). Fonts: Cormorant Garamond and Instrument Sans (SIL Open Font License, in `fonts/`). 3D: [three.js](https://threejs.org) (MIT). The drawings in `pictures/` were made with Gemini Nano Banana.
+Paintings and texts: [Cleveland Museum of Art Open Access](https://www.clevelandart.org/open-access) (CC0). Fonts: Cormorant Garamond and Instrument Sans (SIL Open Font License, in `fonts/`). 3D: [three.js](https://threejs.org) (MIT). The drawings in `pictures/` (all except the paintings) were made with Gemini Nano Banana.

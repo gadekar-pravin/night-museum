@@ -83,7 +83,8 @@ class SectionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Kind = Field(description=(
         "journey: 2-8 works, large carousel in story order. face_to_face: exactly 2 works side by side, never a long thin strip; put the contrast in note. "
-        "timeline: 2-8 works placed by year. colour_story: 1-8 works as strips of their real colours. spotlight: exactly 1 work, shown large."))
+        "timeline: 2-8 works placed by year. colour_story: 1-8 works as strips of their real colours. spotlight: exactly 1 work, shown large. "
+        "scale_story: 2-8 works compared by physical size with a bar chart and metrics. catalogue: 2-8 works as a searchable, sortable table paired with gallery cards."))
     heading: str = Field(min_length=1, max_length=60)
     work_ids: list[int] = Field(max_length=MAX_WORKS, description="Ids from this exhibition's works, in display order")
     note: str = Field(default="", max_length=200, description="One or two sentences for the visitor")
@@ -407,7 +408,7 @@ def swap_work(
     reason: Reason,
     section_texts: Annotated[list[SectionText], Field(max_length=MAX_SECTIONS, description="New words for sections that speak about the old work. Always needed for a face_to_face or spotlight that shows it")] = [],
 ) -> Proposal:
-    """Propose replacing one work with another, in the same place on the wall and the page. Nothing changes until the user approves it on the page."""
+    """Propose replacing one work with another, in the same place on the wall and in the same sections. Nothing changes until the user approves it on the page."""
     why = need_reason(reason)
     labels, _, problems = tidy([WorkInput(id=add_id, label=label)], [])
     texts = {t.section: {"heading": clean(t.heading, 60), "note": clean(t.note, 200)} for t in section_texts}

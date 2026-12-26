@@ -228,7 +228,7 @@ def test_swap_outside_a_pair_needs_no_new_page(ex):
 @pytest.mark.parametrize("gone, page", [(2, ("face_to_face", [1, 3])), (3, ("journey", [1, 2]))])
 def test_approved_removal_repairs_the_page(ex, gone, page):
     _, said = change("remove_work", ex, work_id=gone, reason=WHY)
-    assert said["effects"] == {2: ["The page stays as it is, because no section shows this work."],
+    assert said["effects"] == {2: ["The sections stay as they are. The work leaves 'Also on the wall', and that part goes with it."],
                                3: ["Section 1 'Two skies' also goes, because it needs 2 works.", "One carousel of the remaining works replaces the page."]}[gone]
     assert decide(shown(ex))[0]
     now = store.load(ex["id"])

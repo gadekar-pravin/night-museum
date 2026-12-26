@@ -37,7 +37,7 @@
 import { fit, most, keep, toward } from '/zoom.js';
 
 const $ = i => document.getElementById(i), stage = $('stage'), img = $('painting');
-const id = (location.hash.match(/^#id=(\d{1,10})$/) || [])[1];
+const [, id, from] = location.hash.match(/^#id=(\d{1,10})(?:&from=([a-z0-9]{0,8}))?$/) || [];
 let shape = 1, view = { w: 1, h: 1 }, size = view, limit = 3, at = { s: 1, x: 0, y: 0 };
 
 function draw(glide) {
@@ -96,11 +96,13 @@ addEventListener('keydown', key);
 if (parent !== window) {
   parent.addEventListener('keydown', key);
   // When this closes, the keyboard goes back to the painting it came from. The page must do that itself, because this window is gone by then.
-  const back = new parent.Function('id', `setTimeout(() => {
+  const back = new parent.Function('id', 'from', `setTimeout(() => {
     const all = [...document.querySelectorAll('.nm-closer-' + id)], seen = b => { const r = b.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; };
-    (all.find(seen) || all[0] || document.querySelector('.nm-fold, .nm-strip button'))?.focus({ preventScroll: true });
+    const origin = from && document.querySelector('.nm-from-' + from + '.nm-closer-' + id + ', .nm-cat-table.nm-from-' + from);
+    const own = origin && (origin.matches('button') ? origin : origin.closest('[role=tabpanel]'));  // a table row cannot hold the focus itself
+    (own?.getClientRects().length ? own : all.find(seen) || all[0] || document.querySelector('.nm-fold, .nm-strip button'))?.focus({ preventScroll: true });
   }, 60)`);
-  addEventListener('pagehide', () => { parent.removeEventListener('keydown', key); if (id) back(id); });
+  addEventListener('pagehide', () => { parent.removeEventListener('keydown', key); if (id) back(id, from); });
 }
 
 async function sharper() {

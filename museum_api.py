@@ -19,7 +19,7 @@ from store import clean, write_atomic
 
 API = "https://openaccess-api.clevelandart.org/api/artworks/"
 IMAGE_HOST = "openaccess-cdn.clevelandart.org"
-FIELDS = "id,title,type,creation_date,creation_date_earliest,culture,dimensions,images,share_license_status,description"
+FIELDS = "id,title,type,creation_date,creation_date_earliest,creators,culture,dimensions,images,share_license_status,description"
 # The museum refuses Python's default User-Agent. Uncompressed replies keep the size limit honest.
 HEADERS = {"User-Agent": "night-museum/1.0", "Accept-Encoding": "identity"}
 MAX_JSON_BYTES = 5_000_000
@@ -70,7 +70,7 @@ def api_get(path: str, params: dict | None = None) -> dict:
             time.sleep(attempt)
         try:
             status, content = download(API + path, params, MAX_JSON_BYTES)
-            if status == 404:
+            if status == 404 and path:
                 raise ToolError(f"No artwork has id {path}. Call search_art and use an id from its results.")
             if status == 200:
                 body = json.loads(content)
@@ -117,6 +117,13 @@ def facts(a: dict) -> dict:
     }
 
 
+def artist(a: dict) -> str:
+    """As the museum writes it. Without this the curator would complete a surname from memory."""
+    people = a.get("creators") if isinstance(a.get("creators"), list) else []
+    names = [clean(p.get("description"), 100) for p in people if isinstance(p, dict)]
+    return "; ".join([n for n in names if n][:3]) or "The museum names no artist"
+
+
 def web_picture(a: dict) -> dict:
     images = a.get("images")
     web = images.get("web") if isinstance(images, dict) else None
@@ -138,17 +145,21 @@ def shape(a: dict) -> str:
     """What the picture looks like on a wall, so the curator can pair works that sit well together."""
     web = web_picture(a)
     try:
-        ratio = float(web["width"]) / float(web["height"])
-    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        width, height = float(web["width"]), float(web["height"])
+        ratio = width / height if width > 0 and height > 0 else None
+    except (KeyError, TypeError, ValueError):
+        ratio = None
+    if ratio is None:
         return "unknown"
     return "long thin strip" if ratio > 3 or ratio < 1 / 3 else "wide" if ratio > 1.15 else "tall" if ratio < 0.87 else "square"
 
 
 def search(query: str, limit: int) -> dict:
     d = api_get("", {"q": query, "cc0": 1, "has_image": 1, "type": "Painting", "limit": limit, "fields": FIELDS})
-    works = [facts(a) | {"shape": shape(a), "about": clean(a.get("description"), ABOUT) or "The museum gives no description."} for a in d["data"] if can_hang(a)]
+    works = [facts(a) | {"artist": artist(a), "shape": shape(a), "about": clean(a.get("description"), ABOUT) or "The museum gives no description."} for a in d["data"] if can_hang(a)]
     info = d.get("info")
-    return {"total": info.get("total", len(works)) if isinstance(info, dict) else len(works), "works": works}
+    total = info.get("total") if isinstance(info, dict) else None
+    return {"total": total if type(total) is int else len(works), "works": works}
 
 
 def fetch_work(artwork_id: int, images: Path) -> dict:

@@ -75,3 +75,6 @@ export function closeUp(spot, view) {
   const w = spot.w + 2 * rim(spot.h), h = spot.h + 2 * rim(spot.h);
   return { x: spot.x, y: spot.y - h * 0.05, z: Math.max(h * 1.3, w * 1.15 / view) / 2 / HALF + 0.06 };
 }
+
+// How far the camera must see. A wall of very large works is looked at from hundreds of metres away.
+export const far = z => Math.max(500, z * 3);

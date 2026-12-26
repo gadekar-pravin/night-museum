@@ -194,7 +194,7 @@ def test_a_proposal_changes_nothing_on_the_wall(ex, tool):
     ("swap_work", {"section_texts": NEW_WORDS * 2}, "repeats section [1]"),
     ("swap_work", {"section_texts": [{"section": 1, "heading": " "}]}, "heading for section 1 is blank"),
     ("swap_work", {"remove_id": 3, "add_id": 3}, "Work 3 is already in this exhibition"),
-    ("remove_work", {"work_id": 9}, "Work 9 is not in this exhibition"),
+    ("remove_work", {"work_id": 9}, "Use one of these ids"),
     ("remove_work", {"reason": "<b></b>"}, "reason was blank"),
     ("delete_exhibition", {"reason": ""}, "reason: String should have at least 1"),
 ])
@@ -458,6 +458,7 @@ def test_the_agent_is_told_what_is_on_screen(ex):
     assert ex["id"] in text and "2. 2 Work 2" in text and "revision 1" in text and "you kept painting 3" in text
     change("delete_exhibition", ex, reason=WHY)
     assert "A delete is waiting" in agent.on_screen(store.load(ex["id"])) and "Nothing" in agent.on_screen(None)
+    assert "a copy is in" in agent.on_screen(None, "the user approved deleting it, so it is gone; a copy is in data/previous/x.json")  # "bring it back" needs this
 
 
 @pytest.mark.parametrize("answer, works", [("y", [1, 2, 4]), ("n", [1, 2, 3]), ("", [1, 2, 3])])

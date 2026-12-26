@@ -27,7 +27,7 @@
 <script type="module">
 // The gallery. The page around it says what to show through the address (see `read` in hang.js).
 // The works come from /ui/room. All outside text is set with textContent, never as HTML.
-import { hang, closeUp, rim, photo, read, asked, FOV } from '/hang.js';
+import { hang, closeUp, rim, photo, read, asked, far, FOV } from '/hang.js';
 
 const MOODS = { // wall, floor, lamp light, light on the unlit room
   ember:    [0x74402f, 0x3a2016, 0xffd9ae, 0x6a4a44],
@@ -218,7 +218,7 @@ function solid(T, gl) {
   function frame() {
     const dt = Math.min(clock.getDelta(), .3), k = still.matches ? 1 : 1 - Math.exp(-dt * 3), f = focused();
     at.x = glide(at.x, stand.x + (near || still.matches ? 0 : Math.sin(clock.elapsedTime * .25) * .2), k); at.y = glide(at.y, stand.y, k); at.z = glide(at.z, stand.z, k);
-    cam.position.copy(at); cam.near = Math.min(1, at.z * .3); cam.updateProjectionMatrix(); // far walls need the finer depth
+    cam.position.copy(at); cam.near = Math.min(1, at.z * .3); cam.far = far(at.z); cam.updateProjectionMatrix(); // far walls need the finer depth
     wall.material.color.lerp(look.wall, k); skirting.material.color.copy(wall.material.color).multiplyScalar(.45); floor.material.color.lerp(look.floor, k); air.color.lerp(look.air, k);
     lamps.forEach((l, i) => {
       l.power = Math.min(1, l.power + dt * .75);

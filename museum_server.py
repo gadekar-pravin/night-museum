@@ -50,9 +50,11 @@ class HouseRules(Middleware):
 
     async def on_call_tool(self, context, call_next):
         tool = await mcp.get_tool(context.message.name)
-        reads = bool(tool and tool.annotations and tool.annotations.read_only_hint)
-        if tool and not reads and SCOPES != CURATOR:
-            raise ToolError("Permission denied: this visitor connection can only read. Do not try again. Tell the user that changes need curator mode.")
+        if not tool:
+            raise ToolError("This server has no tool with that name. Nothing was changed. Use one of the listed tools.")
+        reads = bool(tool.annotations and tool.annotations.read_only_hint)
+        if not reads and SCOPES != CURATOR:
+            raise ToolError("Permission denied: this visitor connection can only read, and changes need curator mode. Do not try again. Tell the user.")
         try:
             return await call_next(context)
         except ToolError as e:
@@ -109,6 +111,7 @@ class FoundWork(BaseModel):
     date: str
     year: int | None = Field(description="Earliest year. Negative means BCE")
     culture: str
+    artist: str = Field(description="As the museum names them")
     shape: Literal["long thin strip", "wide", "tall", "square", "unknown"]
     about: str = Field(description="The museum's own description")
 
@@ -236,7 +239,7 @@ def propose(exhibition_id: str, base_revision: int, make) -> Proposal:
 def on_the_wall(ex: dict, work_id: int) -> None:
     ids = [w["id"] for w in ex["works"]]
     if work_id not in ids:
-        raise ToolError(f"Work {work_id} is not in this exhibition. Its works are {ids}. Nothing was saved.")
+        raise ToolError(f"Work {work_id} is not in this exhibition. Its works are {ids}. Nothing was saved. Use one of these ids and call the tool again.")
 
 
 def need_reason(reason: str) -> str:
@@ -251,12 +254,12 @@ def search_art(
     query: Annotated[str, Field(min_length=1, max_length=80, description="One or two visual words, such as 'storm' or 'moonlight'")],
     limit: Annotated[int, Field(ge=1, le=20)] = 10,
 ) -> Found:
-    """Search the museum's open-licence paintings by theme. Returns ids, facts and the museum's own description."""
+    """Search the museum's open-licence paintings by theme. Other art, such as sculpture, is not included. Returns ids, facts and the museum's own description."""
     if not query.strip():
         raise ToolError("The search was blank. Send one or two theme words, such as 'monsoon'.")
     [found] = museum_api.together([partial(museum_api.search, query, limit)])
     if not found["works"]:
-        raise ToolError(f"No open-licence paintings match '{clean(query, 80)}'. Search again with one broader or more visual word. If that also fails, tell the user what the museum lacks.")
+        raise ToolError(f"No open-licence paintings match '{clean(query, 80)}'. Search again with one broader or more visual word. If that also fails, tell the user that the museum's open-licence paintings have nothing for it.")
     return Found(**found)
 
 

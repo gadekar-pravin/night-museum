@@ -1,5 +1,6 @@
 """Contract tests for the 3D room: what it is told, where the works hang, and what happens without 3D. No LLM and no internet."""
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -122,6 +123,15 @@ def hung(works, view, real):
     code = ("import {hang, closeUp, rim, photo, FOV} from './hang.js'; const [works, view, real] = JSON.parse(process.argv[1]); const h = hang(works, view, real);"
             "console.log(JSON.stringify({...h, spots: h.spots.map(s => ({...s, rim: rim(s.h), photo: photo(s.w, s.h, works[h.spots.indexOf(s)].aspect)})), close: h.spots.map(s => closeUp(s, view)), half: Math.tan(FOV * Math.PI / 360)}))")
     return node(code, works, view, real)
+
+
+@pytest.mark.parametrize("size, view", [((30, 15), .45), ((4.3, .4), .083), ((28, 14), 320 / 540)])
+def test_the_camera_sees_as_far_as_the_wall(size, view):
+    works = [{"width_m": size[0], "height_m": size[1], "aspect": size[0] / size[1]}] * 8
+    code = "import {hang, far} from './hang.js'; const [works, view] = JSON.parse(process.argv[1]), h = hang(works, view, true); console.log(JSON.stringify([h, far(h.stand.z)]))"
+    h, seen = node(code, works, view)
+    corner = max(math.dist((s["x"] + dx * s["w"] / 2, s["y"] + dy * s["h"] / 2, 0), (h["stand"]["x"], h["stand"]["y"], h["stand"]["z"])) for s in h["spots"] for dx in (-1, 1) for dy in (-1, 1))
+    assert h["stand"]["z"] > 500 and corner < seen and "cam.far = far(" in ROOM
 
 
 @pytest.mark.parametrize("real", [False, True])

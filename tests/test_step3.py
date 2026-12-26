@@ -256,6 +256,16 @@ def test_odd_requests_are_refused(studio, raw, code):
         assert c.post("/ui/ask", content=raw, headers={"X-Page-Token": TOKEN}).status_code == code
 
 
+def test_half_an_emoji_does_not_end_the_connection(studio):
+    s, app = studio(says("Hello"))
+    with app as c:
+        client = s.museum.client
+        headers = {"X-Page-Token": TOKEN}
+        assert "No exhibition has that id" in c.post("/ui/open", content=b'{"exhibition_id": "\\ud83d"}', headers=headers).json()["now"]["notice"] and s.museum.client is client
+        c.post("/ui/ask", content=b'{"prompt": "Rain \\ud83d"}', headers=headers)
+        assert finish(c)["now"]["asked"] == "Rain ?"
+
+
 @pytest.mark.parametrize("body", [{}, {"decision": "maybe"}, {"decision": "approve", "exhibition_id": 5, "change_id": "x", "fingerprint": "x"}, {"decision": "approve", "exhibition_id": "../../x", "change_id": "x", "fingerprint": "x"}])
 def test_odd_decisions_change_nothing(studio, body):
     ex = make()
@@ -289,6 +299,7 @@ def test_pictures_come_only_from_the_picture_folder(studio):
     _, app = studio(says("x"))
     with app as c:
         assert c.get("/img/1.jpg").headers["content-type"] == "image/jpeg" and c.get("/img/999.jpg").status_code == 404
+        assert c.get(f"/img/{'9' * 5000}.jpg").status_code == 404
         assert c.get("/img/..%2F..%2Fx.jpg").status_code == 404
 
 
@@ -338,8 +349,10 @@ def test_one_run_at_a_time_and_stop(studio):
         post(c, "ask", prompt="First")
         assert "still working" in post(c, "ask", prompt="Second")["now"]["notice"]
         assert c.get("/ui/now").json()["now"]["asked"] == "First"
-        post(c, "stop")
-        assert "You stopped this run" in finish(c)["now"]["answer"]
+        post(c, "ask", prompt="Again")
+        s.stop.set()  # a press on Stop would clear the notice by itself
+        end = finish(c)["now"]
+        assert "You stopped this run" in end["answer"] and "still working" not in end["notice"]
         s.model = Script(says("Hello"))
         post(c, "ask", prompt="Third")  # a stopped run does not stop the next one
         assert finish(c)["now"]["answer"] == "Hello"
@@ -560,6 +573,314 @@ def test_a_decision_with_a_lost_answer_shows_the_truth(studio):
         card = stage(c)["card"]
         after = post(c, "decide", decision="approve", **{k: card[k] for k in ("exhibition_id", "change_id", "fingerprint")})
         assert s.museum.factory.sent.count("decide_change") == 1 and "may or may not" in after["now"]["notice"] and list(after["show"]["works"]) == ["w1", "w3"]
+
+
+@pytest.mark.parametrize("tool, change", [("update_exhibition", lambda ex: {"mood": "ember"}), ("remove_work", lambda ex: {"work_id": 2, "reason": WHY})])
+def test_a_save_with_a_lost_answer_still_reaches_the_wall(studio, tool, change):
+    ex = make(mood="moss")
+    s, app = studio(says(None, (tool, {"exhibition_id": ex["id"], "base_revision": 1} | change(ex))), says("Done."))
+    s.museum.factory = Broken(tool)
+    with app as c:
+        assert stage(c)["revision"] == 1
+        post(c, "ask", prompt="Change it")
+        finish(c)
+        saved, shown = store.load(ex["id"]), stage(c)
+        assert shown["revision"] == saved["revision"] == 2 and bool(shown["card"]) == bool(saved["change"])
+
+
+def test_opening_a_vanished_exhibition_refreshes_the_page(studio):
+    """Someone deleted the files by hand, or the data folder is gone."""
+    ex = make()
+    _, app = studio(says("x"))
+    with app as c:
+        assert stage(c)["title"] == "Monsoon"
+        for path in (store.DATA / "exhibitions").glob("*.json"):
+            path.unlink()
+        after = post(c, "open", exhibition_id=ex["id"])
+        assert "No exhibition has that id" in after["now"]["notice"] and after["show"] is None and after["now"]["saved"] == []
+
+
+def test_the_wall_may_go_dark_while_a_decision_is_saved(studio):
+    """A second tab or a finished run can clear the wall in the middle of a click."""
+    ex = make()
+    call("delete_exhibition", exhibition_id=ex["id"], base_revision=1, reason=WHY)
+    s, app = studio(says("x"))
+    with app as c:
+        card, real = stage(c)["card"], s.museum.call_tool
+
+        async def call_tool(name, *a, **k):
+            result = await real(name, *a, **k)
+            s.darken()
+            return result
+        s.museum.call_tool = call_tool
+        assert "Deleted" in post(c, "decide", decision="approve", **buttons(card))["now"]["notice"]
+        assert "deleting the exhibition 'Monsoon'" in s.last_decision and f"a copy is in data/previous/{ex['id']}.json" in s.last_decision
+
+
+def test_an_unreadable_list_is_said_and_an_old_one_never_wins(studio):
+    make()
+    s, app = studio(says("x"))
+    real, gate = s.museum.call_tool, asyncio.Event()
+
+    async def go():
+        await s.begin()
+
+        async def slow(name, *a, **k):
+            result = await real(name, *a, **k)
+            await gate.wait()
+            return result
+        s.museum.call_tool = slow
+        old = asyncio.create_task(s.recount())
+        await asyncio.sleep(.1)
+        s.museum.call_tool = real
+        await real("create_exhibition", plan(title="Second"))
+        await s.recount()
+        gate.set()
+        await old
+        assert len(s.saved) == 2
+
+        async def gone(*a, **k):
+            raise ConnectionError("gone")
+        s.museum.call_tool = gone
+        await s.settle()
+        assert "may be out of date" in s.notice and len(s.saved) == 2
+        await s.museum.close()
+    asyncio.run(go())
+
+
+def outside(name, **args):
+    """Another program changes the same folder."""
+    ok, r = call(name, **args)
+    assert ok, r
+    return r
+
+
+def test_a_request_never_means_a_wall_that_the_user_has_not_seen(studio):
+    """The order changed elsewhere, so "the second painting" would be another one."""
+    ex = make()
+    s, app = studio(says(None, ("update_exhibition", {"exhibition_id": ex["id"], "base_revision": 2, "labels": [{"id": 1, "label": "Wrong one"}]})), says("Done."))
+    with app as c:
+        assert [w["id"] for w in stage(c)["wall"]] == [1, 2, 3]
+        outside("update_exhibition", exhibition_id=ex["id"], base_revision=1, order=[3, 1, 2])
+        post(c, "ask", prompt="Label the second work")
+        end = finish(c)
+        assert "did not start" in end["now"]["notice"] and not end["now"]["events"] and [w["id"] for w in stage(c)["wall"]] == [3, 1, 2]
+        assert "Wrong one" not in json.dumps(store.load(ex["id"]))
+
+
+def test_a_copy_put_back_by_hand_is_shown(studio):
+    """The copy has the same revision number as the wall that replaced it."""
+    ex = make()
+    call("remove_work", exhibition_id=ex["id"], base_revision=1, work_id=2, reason=WHY)
+    _, app = studio(says("x"))
+    with app as c:
+        assert len(post(c, "decide", decision="approve", **buttons(stage(c)["card"]))["show"]["wall"]) == 2
+        (store.DATA / "exhibitions" / f"{ex['id']}.json").write_bytes((store.DATA / "previous" / f"{ex['id']}.json").read_bytes())
+        post(c, "open", exhibition_id=ex["id"])
+        assert len(stage(c)["wall"]) == 3
+
+
+class Held:
+    """Holds back the answer of one call after the server has done the work."""
+    def __init__(self, s, tool):
+        self.real, self.tool, self.gate, self.held = s.museum._try, tool, asyncio.Event(), False
+        s.museum._try = self
+
+    async def __call__(self, use, again):
+        name = next((c.cell_contents for c in use.__closure__ or () if isinstance(c.cell_contents, str)), "")
+        result = await self.real(use, again)
+        if name == self.tool and not self.held:
+            self.held = True
+            await self.gate.wait()
+        return result
+
+
+def play(s, scene):
+    async def go():
+        await s.begin()
+        await scene()
+        await s.museum.close()
+    asyncio.run(go())
+
+
+def test_a_late_answer_never_replaces_what_was_read_or_chosen_after_it(studio):
+    ex = make()
+    s, _ = studio(says("x"))
+
+    async def scene():
+        for later in ("change", "choice"):
+            held = Held(s, "show_exhibition")
+            late = asyncio.create_task(s.open(ex["id"]))
+            await asyncio.sleep(.05)
+            if later == "change":  # saved, but this page never got the answer
+                await elsewhere("update_exhibition", exhibition_id=ex["id"], base_revision=1, order=[3, 2, 1])
+                await s.settle()
+                assert s.show["revision"] == 2
+            else:
+                other = await elsewhere("create_exhibition", **plan(title="Sun"))
+                await s.open(other["exhibition_id"])
+            held.gate.set()
+            await late
+            s.museum._try = held.real
+            assert (s.show["title"], s.show["revision"]) == (("Monsoon", 2) if later == "change" else ("Sun", 1))
+    play(s, scene)
+
+
+async def elsewhere(name, **args):
+    async with Client(server.mcp) as c:
+        return (await c.call_tool(name, args)).structured_content
+
+
+def test_an_old_list_or_a_refresh_never_closes_what_was_opened_meanwhile(studio):
+    first = make()
+    s, _ = studio(says("x"))
+
+    async def scene():
+        for tool in ("list_exhibitions", "show_exhibition"):
+            held = Held(s, tool)
+            slow = asyncio.create_task(s.settle())
+            await asyncio.sleep(.05)
+            new = await elsewhere("create_exhibition", **plan(title=f"New {tool}"))
+            await s.open(new["exhibition_id"])
+            held.gate.set()
+            await slow
+            s.museum._try = held.real
+            assert s.show and s.show["id"] == new["exhibition_id"] != first["id"]
+    play(s, scene)
+
+
+def test_reading_the_wall_again_never_undoes_a_click(studio):
+    """A click on Sun, then the refresh of Monsoon starts, Sun arrives, and at last the refresh arrives."""
+    s, _ = studio(says("x"))
+
+    async def scene():
+        seen, s.museum.seen = [], lambda *a: seen.append(a)
+        one, two = (await elsewhere("create_exhibition", **plan()))["exhibition_id"], (await elsewhere("create_exhibition", **plan(title="Sun")))["exhibition_id"]
+        for i in (one, two):
+            await s.museum.call_tool("show_exhibition", {"exhibition_id": i})
+        (tool, monsoon, *_), (_, sun, *_) = seen
+        s.noticed(tool, monsoon, 1.0)
+        s.noticed(tool, sun, 2.0)
+        s.noticed(tool, monsoon, 3.0, True)
+        assert s.show["title"] == "Sun"
+    play(s, scene)
+
+
+def test_the_latest_choice_counts_even_when_a_refresh_answers_first(studio):
+    """Click Sun, click Monsoon (already on the wall), then a refresh of Monsoon. The answers arrive in reverse."""
+    s, _ = studio(says("x"))
+
+    async def scene():
+        seen, s.museum.seen = [], lambda *a: seen.append(a)
+        for title in ("Monsoon", "Sun"):
+            made = await elsewhere("create_exhibition", **plan(title=title))
+            await s.museum.call_tool("show_exhibition", {"exhibition_id": made["exhibition_id"]})
+        (tool, monsoon, *_), (_, sun, *_) = seen
+        for result, started, refresh in ((monsoon, 1.0, False), (monsoon, 4.0, True), (monsoon, 3.0, False), (sun, 2.0, False)):
+            s.noticed(tool, result, started, refresh)
+        assert s.show["title"] == "Monsoon"
+    play(s, scene)
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_a_wall_that_cannot_be_read_stays_only_if_it_is_still_saved(studio, listed):
+    ex = make()
+    s, _ = studio(says("x"))
+
+    async def scene():
+        real = s.museum.call_tool
+        if not listed:
+            (store.DATA / "exhibitions" / f"{ex['id']}.json").unlink()
+
+        async def broken(name, *a, **k):
+            if name == "show_exhibition":
+                raise ConnectionError("gone")
+            return await real(name, *a, **k)
+        s.museum.call_tool = broken
+        await s.settle()
+        assert bool(s.show) == listed and "could not be opened" in s.notice
+    play(s, scene)
+
+
+def test_an_old_error_never_closes_a_newer_reading(studio):
+    ex = make()
+    s, _ = studio(says("x"))
+
+    async def scene():
+        path = store.DATA / "exhibitions" / f"{ex['id']}.json"
+        whole = path.read_bytes()
+        path.write_text("{")
+        held = Held(s, "show_exhibition")
+        late = asyncio.create_task(s.open(ex["id"], refresh=True))
+        await asyncio.sleep(.05)
+        path.write_bytes(whole)
+        await s.open(ex["id"])
+        held.gate.set()
+        await late
+        assert s.show and s.show["id"] == ex["id"]
+    play(s, scene)
+
+
+def test_a_lost_decision_keeps_its_warning_and_drops_the_old_words(studio):
+    ex = make()
+    call("remove_work", exhibition_id=ex["id"], base_revision=1, work_id=2, reason=WHY)
+    s, app = studio(says("x"))
+    with app as c:
+        card, settle = stage(c)["card"], s.settle
+        s.answer, s.last_decision = "It is waiting for your approval.", "the user said no to taking down Work 2"
+        s.museum.factory, s.museum.client = Broken("decide_change"), None
+
+        async def another_tab():
+            s.notice = ""  # every request starts with this
+            await settle()
+        s.settle = another_tab
+        now = post(c, "decide", decision="approve", **buttons(card))["now"]
+        assert "may or may not have been saved" in now["notice"] and now["answer"] == "" and "not known" in s.last_decision
+
+
+def test_a_decision_from_an_old_tab_is_remembered_too(studio):
+    ex, other = make(), make(title="Sun")
+    call("delete_exhibition", exhibition_id=ex["id"], base_revision=1, reason=WHY)
+    s, app = studio(says("x"))
+    with app as c:
+        card = post(c, "open", exhibition_id=ex["id"])["show"]["card"]
+        post(c, "open", exhibition_id=other["id"])
+        s.last_decision = "the user said no to something else"
+        post(c, "decide", decision="approve", **buttons(card))
+        assert "approved deleting" in s.last_decision and ex["id"] in s.last_decision and stage(c)["title"] == "Sun"
+
+
+def test_the_keyboard_reaches_every_dot_on_the_timeline():
+    page = show(make(sections=[section("timeline")])).structured_content["view"]
+    dots = [b for b in nodes(page, "Button") if "nm-dot" in json.dumps(b)]
+    assert len(dots) == 3 and all("show.works" in json.dumps(b) for b in dots)
+
+
+def test_a_half_started_server_is_closed():
+    closed = []
+
+    class Half:
+        async def __aenter__(self): return self
+        async def list_tools(self): raise ConnectionError("gone")
+        async def close(self): closed.append(1)
+    museum = web.Museum(Half)
+    with pytest.raises(ConnectionError):
+        asyncio.run(museum.connected())
+    assert closed and museum.client is None
+
+
+def test_starting_reads_only_what_waits(studio):
+    for n in range(4):
+        make(title=f"Number {n}")
+    s, app = studio(says("x"))
+    read, real = [], s.museum.call_tool
+
+    async def counted(name, args, **k):
+        read.append(name)
+        return await real(name, args, **k)
+    s.museum.call_tool = counted
+    with app as c:
+        assert stage(c)["title"] == "Number 3" and read.count("get_exhibition") == 1
 
 
 def test_messages_are_for_people():

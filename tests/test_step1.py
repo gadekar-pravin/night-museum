@@ -2,7 +2,9 @@
 import asyncio
 import json
 import os
+import random
 import re
+import time
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -464,3 +466,94 @@ def test_a_real_visitor_server_refuses_to_write(tmp_path, scopes):
     refused, read = asyncio.run(go())
     assert refused.is_error and "Permission denied" in refused.content[0].text and not read.is_error
     assert not (tmp_path / "v").exists()
+
+
+def test_an_invented_tool_gets_advice(world):
+    async def go():
+        async with Client(server.mcp) as c:
+            r = await c.call_tool("undo_everything", {}, raise_on_error=False)
+            return r.is_error, r.content[0].text
+    failed, text = asyncio.run(go())
+    assert failed and "Use one of the listed tools" in text
+
+
+def test_a_save_clears_half_written_files(world):
+    """A process killed during a save leaves its temporary file behind. The saved exhibition is whole."""
+    ex = store.load(call("create_exhibition", **plan())[1]["exhibition_id"])
+    left = [store.DATA / "exhibitions" / ".tmp-killed", store.DATA / "previous" / ".tmp-killed"]
+    for path in left:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text('{"title": "Mons')
+    ok, _ = call("update_exhibition", exhibition_id=ex["id"], base_revision=1, mood="moss")
+    assert ok and not any(path.exists() for path in left) and store.load(ex["id"])["mood"] == "moss"
+
+
+def test_titles_that_look_the_same_are_the_same(world):
+    assert call("create_exhibition", **plan(title="Caf\u00e9 at night"))[0]
+    ok, text = call("create_exhibition", **plan(title="CAFE\u0301 at night"))
+    assert not ok and "already saved as" in text and len(store.everything()) == 1
+
+
+@pytest.mark.parametrize("words, kept", [
+    ("moon < wind > rain", "moon < wind > rain"), ("a<b and c>d", "a<b and c>d"), ("{spring}", "{spring}"), ("\u6708 < \u98a8 > \u96e8", "\u6708 < \u98a8 > \u96e8"),
+    ("<i>Rain</i> &amp;", "Rain &amp;"), ("<img src=x onerror=alert(1)>Rain", "Rain"), ("<scr<b>ipt>Rain", "Rain"), ("{{ show.id }}", "(( show.id ))"), ("{{{x", "(((x")])
+def test_only_real_tags_and_double_braces_are_removed(words, kept):
+    assert store.clean(words, 60) == kept == store.clean(kept, 60)
+
+
+def test_a_search_that_fails_never_talks_about_an_artwork(world, monkeypatch):
+    monkeypatch.setattr(museum_api, "download", lambda *a: (404, b""))
+    ok, text = call("search_art", query="rain")
+    assert not ok and "No artwork" not in text and "try again" in text.lower()
+
+
+@pytest.mark.parametrize("width, height, shape", [(0, 100, "unknown"), (100, 0, "unknown"), (-5, 5, "unknown"), ("nan", 5, "unknown"), (400, 100, "long thin strip")])
+def test_a_picture_without_a_real_size_has_no_shape(width, height, shape):
+    assert museum_api.shape({"images": {"web": {"width": width, "height": height}}}) == shape
+
+
+def test_a_search_total_that_is_not_a_number_is_counted(world, monkeypatch):
+    monkeypatch.setattr(museum_api, "download", lambda *a: (200, json.dumps({"info": {"total": None}, "data": [record(1)]}).encode()))
+    assert call("search_art", query="rain")[1]["total"] == 1
+
+
+def test_the_curator_gets_the_artist_from_the_museum(world):
+    world[1]["creators"] = [{"description": "Thomas Cole (American, 1801\u20131848)"}, {"description": None}, "odd"]
+    works = {w["id"]: w["artist"] for w in call("search_art", query="rain")[1]["works"]}
+    assert works[1] == "Thomas Cole (American, 1801\u20131848)" and works[2] == "The museum names no artist"
+
+
+@pytest.mark.parametrize("secret", ["t", "event", "true", 'a"b', "a\\b"])
+def test_an_odd_key_is_removed_and_never_breaks_the_log(tmp_path, secret):
+    log = agent.RunLog(tmp_path, [secret])
+    log.add("answer", text=f"It is {secret}.", nested=[{"ok": True, "x": secret}])
+    line = json.loads(log.path.read_text().splitlines()[0])
+    assert line["event"] == "answer" and line["nested"][0] == {"ok": True, "x": "[removed]"} and "[removed]" in line["text"]
+
+
+def test_a_key_in_the_answer_never_reaches_the_page(world, tmp_path):
+    answer, _ = run(Script(says("The key is s3cret-key")), tmp_path, secrets=["s3cret-key"])
+    assert "s3cret-key" not in answer and "[removed]" in answer
+
+
+def test_a_long_invisible_text_is_blank():
+    assert store.clean("\u200b" * 70 + "a", 60) == ""
+
+
+def test_a_size_above_the_museum_limit_is_a_damaged_file(world):
+    ex = store.load(call("create_exhibition", **plan())[1]["exhibition_id"])
+    ex["works"][0]["width_m"] = 1e300
+    with pytest.raises(ValueError):
+        store.Exhibition.model_validate(ex)
+
+
+def test_cleaning_twice_changes_nothing_and_is_never_slow():
+    """A saved text is checked by cleaning it again, so one pass must be enough."""
+    pick, parts = random.Random(5), ["<", ">", "b", "/", "!--", "-->", "{", "}", " ", "\u202e", "\x00", "\ud800", "\u200b", "a=", "'", '"', "\n", "\u6708"]
+    for _ in range(4000):
+        once = store.clean("".join(pick.choices(parts, k=pick.randint(1, 14))), 9)
+        assert store.clean(once, 9) == once and len(once) <= 9 and "{{" not in once
+    start = time.monotonic()
+    for bad in ("<!--" * 20000, "<a" * 20000 + ">" * 20000, "<a " + "b " * 30000, "<a" + " b='x'" * 9000):
+        store.clean(bad, 700)
+    assert time.monotonic() - start < 3

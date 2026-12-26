@@ -8,7 +8,7 @@ import secrets
 import tempfile
 import time
 import unicodedata
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -25,17 +25,22 @@ Kind = Literal["journey", "face_to_face", "timeline", "colour_story", "spotlight
 COUNTS = {"journey": (2, 8), "face_to_face": (2, 2), "timeline": (2, 8), "colour_story": (1, 8), "spotlight": (1, 1)}
 
 
+# A real tag only. "moon < wind > rain" and "a<b and c>d" are words.
+TAG = re.compile(r"""<!--[^<]*?-->|</?[a-z][\w:-]*(?:\s+[\w:@-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s<>"']+))*\s*/?>""", re.I | re.S)
+
+
 def clean(value, limit: int) -> str:
     """Make outside text safe to store and show: no tags, control characters or Prefab {{ }} marks, and not too long."""
     if not isinstance(value, str):
         return ""
-    text = re.sub(r"<[^>]*>", "", value).replace("{", "(").replace("}", ")")
-    text = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", text)
-    text = re.sub(r"[\ud800-\udfff\u202a-\u202e\u2066-\u2069]", "", text)  # broken characters, and marks that reverse text
+    text = re.sub(r"[\ud800-\udfff\u202a-\u202e\u2066-\u2069]", "", value[: limit * 8 + 2000])  # broken characters, and marks that reverse text
+    text, before = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", text), None
+    while text != before:  # removing one tag can leave another
+        before, text = text, TAG.sub("", text)
+    text = re.sub(r"\{{2,}|\}{2,}", lambda m: ("(" if m[0][0] == "{" else ")") * len(m[0]), text)
     text = re.sub(r"\s+", " ", text).strip()
-    if all(unicodedata.category(c)[0] in "CZ" for c in text):  # only invisible characters
-        return ""
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    text, cut = (text, "") if len(text) <= limit else (text[: limit - 1].rstrip(), "…")
+    return "" if all(unicodedata.category(c)[0] in "CZ" for c in text) else text + cut  # only invisible characters
 
 
 def text(limit: int, least: int = 1):
@@ -60,8 +65,8 @@ class Work(Record):
     about: text(700, least=0)
     label: text(240)
     aspect: float = Field(gt=0, allow_inf_nan=False)
-    width_m: float | None = Field(gt=0, allow_inf_nan=False)
-    height_m: float | None = Field(gt=0, allow_inf_nan=False)
+    width_m: float | None = Field(gt=0, le=30, allow_inf_nan=False)  # the same limit as for the museum's own numbers
+    height_m: float | None = Field(gt=0, le=30, allow_inf_nan=False)
     palette: list[Annotated[str, Field(pattern=r"^#[0-9a-f]{6}$")]] = Field(max_length=5)
 
 
@@ -285,7 +290,9 @@ def everything() -> list[dict]:
 
 
 def title_owner(title: str, besides: str = "") -> str | None:
-    return next((e["id"] for e in everything() if e["id"] != besides and e.get("title", "").casefold() == title.casefold()), None)
+    def same(t):  # an accent can be stored in two ways that look the same
+        return unicodedata.normalize("NFC", unicodedata.normalize("NFC", t).casefold())
+    return next((e["id"] for e in everything() if e["id"] != besides and same(e.get("title", "")) == same(title)), None)
 
 
 def title_taken(owner: str, title: str) -> ToolError:
@@ -302,6 +309,10 @@ def save(ex: dict) -> None:
     """Call only while holding the lock. Keeps the version before it first."""
     body = Exhibition.model_validate(ex).model_dump_json(indent=2).encode()
     path = folder() / f"{ex['id']}.json"
+    for part in (folder(), DATA / "previous"):  # half-written files from a process that was killed; only the lock holder writes here
+        for left in part.glob(".tmp-*"):
+            with suppress(OSError):
+                left.unlink()
     try:
         if path.exists():
             keep_copy(Exhibition.model_validate_json(path.read_bytes()).model_dump())

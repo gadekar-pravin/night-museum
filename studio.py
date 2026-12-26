@@ -42,6 +42,9 @@ THREE = HERE / "node_modules" / "three" / "build" / "three.module.min.js"
 EXAMPLES = ["Monsoon", "Moonlight", "Winter", "Longing", "Love", "Solitude"]
 
 
+BUSY = "The curator is still working on your last request. Wait, or press Stop."
+
+
 class Museum:
     """The connection to the museum server, shared by the curator and the page. If the server dies, the next call starts it again."""
 
@@ -54,7 +57,12 @@ class Museum:
             if self.client is None:
                 client = self.factory()
                 await client.__aenter__()
-                self.reads = {t.name for t in await client.list_tools() if t.annotations and t.annotations.read_only_hint}
+                try:
+                    self.reads = {t.name for t in await client.list_tools() if t.annotations and t.annotations.read_only_hint}
+                except BaseException:  # do not leave a half-started server behind
+                    with contextlib.suppress(Exception):
+                        await client.close()
+                    raise
                 self.client = client
             return self.client
 
@@ -85,11 +93,12 @@ class Museum:
     async def list_tools(self):
         return await self._try(lambda c: c.list_tools(), again=True)
 
-    async def call_tool(self, name: str, args: dict, **options):
+    async def call_tool(self, name: str, args: dict, refresh: bool = False, **options):
+        """`refresh` reads again what is on the wall. It must never replace an exhibition that was opened meanwhile."""
         await self.connected()
         started = time.monotonic()
         result = await self._try(lambda c: c.call_tool(name, args, **options), again=name in self.reads)
-        self.seen(name, result, started)
+        self.seen(name, result, started, refresh)
         return result
 
 
@@ -133,10 +142,12 @@ class Studio:
         self.task, self.stop = None, asyncio.Event()
         self.events, self.status, self.asked, self.answer, self.notice, self.last_decision = [], "", "", "", "", ""
         self.saved, self.show, self.stage, self.version, self.unseen, self.clock = [], None, None, int(time.time() * 1000), None, 0
+        self.counts = self.counted = 0  # the last list asked for, and the last one shown
+        self.picked = self.fresh = 0.0  # when the call started that chose this exhibition, and the one that last read it
         self.changed, self.decided = {}, False  # when each exhibition last changed, and to which revision; whether the user decided during this run
 
     # ---------- what the museum server just said ----------
-    def noticed(self, tool: str, result, started: float) -> None:
+    def noticed(self, tool: str, result, started: float, refresh: bool = False) -> None:
         """Runs after every tool call, whoever made it. show_exhibition is what fills the stage."""
         r = result.structured_content
         if result.is_error or not isinstance(r, dict):
@@ -146,8 +157,17 @@ class Studio:
             when, revision = self.changed.get(show["id"], (0, 0))
             if started < when and show["revision"] < revision:
                 return  # a slow answer from before a change or a deletion
-            self.stage, self.show = r["view"], show
-            self.version += 1
+            here = bool(self.show and self.show["id"] == show["id"])
+            if not here if refresh else started < self.picked:
+                return  # another exhibition was opened meanwhile
+            if not refresh:
+                self.picked = started  # this choice counts, even if a newer reading of the same exhibition is already shown
+            if here and started < self.fresh:
+                return
+            self.fresh = started
+            if show != self.show or r["view"] != self.stage:
+                self.stage, self.show = r["view"], show
+                self.version += 1
             if self.unseen == self.show["id"]:
                 self.unseen = None
         elif tool not in self.museum.reads:
@@ -155,8 +175,12 @@ class Studio:
             self.changed[i] = (time.monotonic(), float("inf") if r["status"] == "deleted" else r["revision"])
             if tool != "decide_change":
                 self.unseen = i
-            elif r["status"] == "deleted" and self.unseen == i:
-                self.unseen = None
+            elif r["status"] == "deleted":
+                self.saved = [e for e in self.saved if e["id"] != i]
+                if self.unseen == i:
+                    self.unseen = None
+                if self.show and self.show["id"] == i:
+                    self.darken()
 
     def say(self, text: str) -> None:
         """Add to the notice. A later problem must not hide what was said about a save."""
@@ -167,23 +191,45 @@ class Studio:
         self.stage, self.show, self.unseen = None, None, None
         self.version += 1
 
-    async def open(self, exhibition_id: str) -> None:
+    async def open(self, exhibition_id: str, refresh: bool = False) -> None:
+        started = time.monotonic()
         try:
-            r = await self.museum.call_tool("show_exhibition", {"exhibition_id": exhibition_id}, raise_on_error=False)
-            if r.is_error:
+            r = await self.museum.call_tool("show_exhibition", {"exhibition_id": exhibition_id}, refresh=refresh, raise_on_error=False)
+            here = bool(self.show and self.show["id"] == exhibition_id and started >= self.fresh)  # an old error says nothing about a newer reading
+            if r.is_error and (here or not refresh):
                 self.say(plain(words(r)))
+            if r.is_error and here:  # deleted or damaged: the wall must not show what is not saved
+                self.changed[exhibition_id] = (time.monotonic(), float("inf"))
+                self.darken()
         except Exception as e:
             self.say(f"The exhibition could not be opened, because the museum server stopped working ({type(e).__name__}). Try to open it again.")
+            if refresh and self.show and self.show["id"] == exhibition_id and not any(e["id"] == exhibition_id for e in self.saved):
+                self.darken()  # it could not be read, and the list says that it is gone
 
-    async def recount(self) -> None:
+    async def recount(self) -> bool:
+        """Read the list of saved exhibitions again. True when it is up to date."""
+        self.counts += 1
+        mine = self.counts
         with contextlib.suppress(Exception):  # the old list is better than none
             r = await self.museum.call_tool("list_exhibitions", {}, raise_on_error=False)
             if r.is_error:
                 self.say(plain(words(r)))
+            elif mine < self.counted:
+                return True  # a newer answer is already shown
             else:
+                self.counted = mine
                 self.saved = [{"id": e["id"], "title": e.get("title") or e["id"], "damaged": bool(e.get("damaged")),
                                "line": f"Damaged file. Repair or remove data/exhibitions/{e['id']}.json" if e.get("damaged") else f"{e['works']} works, version {e['revision']}" + (", waiting for you" if e["waiting"] else "")}
                               for e in r.structured_content["exhibitions"]]
+                return True
+        return False
+
+    async def settle(self) -> None:
+        """Make the page match what is saved, also when a change was saved but its answer was lost."""
+        if not await self.recount():
+            self.say("The saved exhibitions could not be read just now, so this page may be out of date. Open an exhibition to check again.")
+        if self.show:
+            await self.open(self.show["id"], refresh=True)
 
     async def begin(self) -> None:
         """At start, show what needs a decision, or else the newest exhibition."""
@@ -201,7 +247,7 @@ class Studio:
         """`seen` is the version on the page that asks, so "the second painting" means the one that the user sees."""
         prompt = prompt.strip() if isinstance(prompt, str) else ""
         if self.running:
-            self.notice = "The curator is still working on your last request. Wait, or press Stop."
+            self.notice = BUSY
         elif not prompt or len(prompt) > agent.MAX_PROMPT:
             self.notice = f"Write a request of 1 to {agent.MAX_PROMPT} characters. Yours has {len(prompt)}."
         elif seen is not None and str(seen) != str(self.version):
@@ -212,13 +258,15 @@ class Studio:
             self.stop.clear()
             self.decided = False
             self.events, self.status, self.asked, self.answer, self.notice = [], "Reading your request", prompt, "", ""
-            self.task = asyncio.create_task(self.work(prompt, self.show and self.show["id"]))
+            self.task = asyncio.create_task(self.work(prompt, self.show))
 
-    async def work(self, prompt: str, on_screen: str | None) -> None:
+    async def work(self, prompt: str, shown: dict | None) -> None:
         try:
-            context = "Nothing is on screen yet."
-            if on_screen:
-                context = agent.on_screen(await agent.read(self.museum, "get_exhibition", exhibition_id=on_screen), self.last_decision)
+            ex = await agent.read(self.museum, "get_exhibition", exhibition_id=shown["id"]) if shown else None
+            if shown and (not ex or ex["revision"] != shown["revision"] or [w["id"] for w in ex["works"]] != [w["id"] for w in shown["wall"]]):
+                self.notice = "The exhibition on the wall was changed or removed outside this page, so I did not start. Look at how it is now, then ask again."
+                return  # "the second painting" would mean another one
+            context = agent.on_screen(ex, self.last_decision)
             self.unseen = None
             log = agent.RunLog(self.logs, self.hide, self.heard)
             answer = re.sub(r"\*+", "", await agent.run_agent(self.museum, self.model, prompt, log, context, self.stop))
@@ -229,7 +277,8 @@ class Studio:
             self.answer = f"The museum server stopped working ({type(e).__name__}). Ask again, and it will be started again. {agent.CHECK}"
         finally:
             self.status = ""
-            await self.recount()
+            await self.settle()
+            self.notice = self.notice.replace(BUSY, "").strip()  # no longer true
 
     def heard(self, e: dict) -> None:
         """Turn log events into lines on the page."""
@@ -245,11 +294,13 @@ class Studio:
 
     # ---------- the user's decision ----------
     async def decide(self, card: dict, decision: str) -> None:
-        shown = self.show["card"] if self.show and self.show["card"] and self.show["card"]["change_id"] == card["change_id"] else None
+        shown = self.show if self.show and self.show["card"] and self.show["card"]["change_id"] == card["change_id"] else None  # the wall can change while this waits
         try:
             r = await approval.decide(self.museum, self.key, card, decision)  # signs what was on the card, never fresher values
         except Exception as e:
-            self.notice = f"The museum server stopped working ({type(e).__name__}). The change may or may not have been saved. This is the exhibition as it is saved now."
+            self.notice = f"The museum server stopped working ({type(e).__name__}). The change may or may not have been saved, so look at the wall and the saved exhibitions."
+            self.decided, self.answer = True, ""  # it may say "waiting for your approval"
+            self.last_decision = f"the user decided about a change to exhibition {card['exhibition_id']}, and it is not known whether that was saved"
         else:
             if r.is_error:
                 self.notice = plain(words(r))
@@ -257,17 +308,16 @@ class Studio:
                 action, yes = r.structured_content["action"], decision == "approve"
                 self.decided, self.answer = True, ""  # it said "waiting for your approval", which is no longer true
                 self.notice = {"swap": "Replacement hung and saved.", "remove": "Taken down and saved.", "delete": f"Deleted. A copy stays in data/previous/{card['exhibition_id']}.json."}[action] if yes else "Kept as it is."
+                what = f"{'deleting' if action == 'delete' else f'the {action} in'} exhibition {card['exhibition_id']}"
                 if shown:
-                    old, new = shown["down"], shown["up"]
-                    what = f"replacing {old['title']} with {new['title']}" if new else f"taking down {old['title']}" if old else "deleting the exhibition"
-                    self.last_decision = f"the user {'approved' if yes else 'said no to'} {what}"
-        await self.recount()
-        if self.show and self.show["id"] == card["exhibition_id"]:
-            if any(e["id"] == card["exhibition_id"] for e in self.saved):
-                await self.open(card["exhibition_id"])
-            else:
-                self.changed[card["exhibition_id"]] = (time.monotonic(), float("inf"))
-                self.darken()
+                    old, new = shown["card"]["down"], shown["card"]["up"]
+                    what = f"replacing {old['title']} with {new['title']}" if new else f"taking down {old['title']}" if old else f"deleting the exhibition '{shown['title']}'"
+                copy = f", so it is gone; a copy is in data/previous/{card['exhibition_id']}.json" if yes and action == "delete" else ""
+                self.last_decision = f"the user {'approved' if yes else 'said no to'} {what}{copy}"
+        outcome = self.notice
+        await self.settle()
+        if outcome not in self.notice:  # a request from another tab replaced it meanwhile
+            self.notice = f"{outcome} {self.notice}".strip()
 
     # ---------- for the page ----------
     def snapshot(self, seen: int = 0) -> dict:
@@ -327,7 +377,7 @@ def desk() -> None:
             Div(css_class="nm-notice", children=[Text("{{ now.notice }}")])
         with If("show.card"):
             with Div(css_class="nm-notice"):
-                Text("A change waits for a decision. ")
+                Text("A change waits for your decision. Nothing has been taken down yet. ")
                 Link("Show it", href="#decision", target="_self")
         with If("now.answer"):
             with Div(css_class="nm-said"):
@@ -355,7 +405,7 @@ def desk() -> None:
                             Text("{{ $item.args }}", css_class="nm-dim")
                             Text("{{ $item.result }}")
         with If("now.saved.length > 0"):
-            with Div():
+            with Div(css_class="nm-list"):
                 H2("Saved exhibitions")
                 with ForEach("now.saved"):
                     with Div(css_class="nm-saved"):
@@ -449,6 +499,7 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
                     return JSONResponse({"message": "Too long."}, status_code=413)
             try:
                 body = json.loads(raw or b"{}")
+                body = json.loads(json.dumps(body, ensure_ascii=False).encode("utf-8", "replace"))  # half an emoji, from a text cut in the middle, would end the server connection
                 if not isinstance(body, dict):
                     raise ValueError
             except (ValueError, RecursionError):
@@ -468,6 +519,7 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
 
     async def open_one(body):
         await studio.open(str(body.get("exhibition_id")))
+        await studio.settle()
 
     async def decide(body):
         card = {k: body.get(k) for k in ("exhibition_id", "change_id", "fingerprint")}
@@ -501,7 +553,7 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
 
     async def image(request):
         path = images / f"{request.path_params['id']}.jpg"
-        return FileResponse(path, media_type="image/jpeg") if path.is_file() else PlainTextResponse("Not found", status_code=404)
+        return FileResponse(path, media_type="image/jpeg") if re.fullmatch(r"[0-9]{1,10}", request.path_params["id"]) and path.is_file() else PlainTextResponse("Not found", status_code=404)
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
@@ -510,7 +562,7 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
         await studio.shut()
 
     return Starlette(
-        routes=[Route("/", home), Route("/ui/now", now), Route("/img/{id:int}.jpg", image),
+        routes=[Route("/", home), Route("/ui/now", now), Route("/img/{id}.jpg", image),
                 Route("/ui/room", room), Route("/room", own("room.html", "text/html")), Route("/hang.js", own("hang.js", "text/javascript")), Route("/three.js", library),
                 *(Route(f"/ui/{name}", guarded(f), methods=["POST"]) for name, f in (("ask", ask), ("stop", stop), ("open", open_one), ("decide", decide)))],
         middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])], lifespan=lifespan)
@@ -524,6 +576,9 @@ def main() -> int:
     ask.add_argument("--visitor", action="store_true", help="read-only")
     a = ask.parse_args()
     load_dotenv(HERE / ".env")
+    if a.data.exists() and not a.data.is_dir():
+        print(f"{a.data} is a file. Give --data a folder.", file=sys.stderr)
+        return 2
     with socket.socket() as s:
         if s.connect_ex(("127.0.0.1", a.port)) == 0:
             print(f"Port {a.port} is already in use. Close the other program, or add --port {a.port + 1}.", file=sys.stderr)

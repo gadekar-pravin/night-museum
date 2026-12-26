@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from prefab_ui.app import PrefabApp
-from prefab_ui.components import (H1, H2, H3, Accordion, AccordionItem, Carousel, Column, Div, HoverCard, Image, Metric, Small, Span, Svg, Text)
+from prefab_ui.components import (H1, H2, H3, Accordion, AccordionItem, Button, Carousel, Column, Div, HoverCard, Image, Metric, Small, Span, Svg, Text)
 from prefab_ui.components.charts import AreaChart, ChartSeries
 
 CSS = (Path(__file__).parent / "page.css").read_text("utf-8")
@@ -125,7 +125,7 @@ def timeline(ids: list[int], works: dict, n: int) -> None:
             for k, (i, along) in enumerate(zip(dated, places), 1):
                 with Div(css_class="nm-stop", style={"left": f"{along * 100:.1f}%"}):
                     with HoverCard(open_delay=0, side="top"):
-                        Div(css_class="nm-dot", children=[Span(str(k))])
+                        Button(str(k), css_class="nm-dot", variant="ghost", aria_label=f"{k}. {at(i, 'title')}, {at(i, 'date')}")  # a button, so the keyboard can open the card
                         with Column(gap=2):
                             picture(i, "nm-peek")
                             Text(at(i, "title"))
@@ -158,7 +158,7 @@ def colour_story(ids: list[int], works: dict, n: int) -> None:
                 Text(at(i, "label"), css_class="nm-caption nm-quiet")
                 Small("AI-written label", css_class="nm-ai")
     if sum(bool(works[i]["palette"]) for i in ids) >= 3:
-        Text("How light each painting is, in wall order. 0 is black and 100 is white, averaged over its five main colours.", css_class="nm-note")
+        Text("How light each painting is, in the order above. 0 is black and 100 is white, averaged over its five main colours.", css_class="nm-note")
         AreaChart(data=f"{{{{ show.sections.s{n}.light }}}}", series=[ChartSeries(data_key="light", label="Lightness", color="var(--accent-light)")], x_axis="work", height=180, show_legend=False)
 
 

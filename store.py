@@ -9,11 +9,11 @@ import tempfile
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastmcp.exceptions import ToolError
 from filelock import FileLock, Timeout
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 DATA = Path(os.environ.get("MUSEUM_DATA") or Path(__file__).parent / "data")
 ID_PATTERN = r"^[a-z0-9-]{1,40}-[0-9a-f]{8}$"
@@ -24,34 +24,56 @@ Kind = Literal["journey", "face_to_face", "timeline", "colour_story", "spotlight
 COUNTS = {"journey": (2, 8), "face_to_face": (2, 2), "timeline": (2, 8), "colour_story": (1, 8), "spotlight": (1, 1)}
 
 
+def clean(value, limit: int) -> str:
+    """Make outside text safe to store and show: no tags, control characters or Prefab {{ }} marks, and not too long."""
+    if not isinstance(value, str):
+        return ""
+    text = re.sub(r"<[^>]*>", "", value).replace("{", "(").replace("}", ")")
+    text = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", text)
+    text = re.sub(r"[\ud800-\udfff\u202a-\u202e\u2066-\u2069]", "", text)  # broken characters, and marks that reverse text
+    text = re.sub(r"\s+", " ", text).strip()
+    if all(unicodedata.category(c)[0] in "CZ" for c in text):  # only invisible characters
+        return ""
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def text(limit: int, least: int = 1):
+    """Stored text follows the same rules, so a hand-edited file cannot smuggle anything onto the page."""
+    def already_clean(value: str) -> str:
+        if clean(value, limit) != value:
+            raise ValueError("text is not clean")
+        return value
+    return Annotated[str, Field(min_length=least, max_length=limit), AfterValidator(already_clean)]
+
+
 class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
 class Work(Record):
     id: int = Field(ge=1)
-    title: str = Field(min_length=1)
-    date: str
+    title: text(90)
+    date: text(40)
     year: int | None
-    culture: str
-    about: str
-    label: str = Field(min_length=1, max_length=240)
+    culture: text(60)
+    about: text(700, least=0)
+    label: text(240)
     aspect: float = Field(gt=0, allow_inf_nan=False)
     width_m: float | None = Field(gt=0, allow_inf_nan=False)
     height_m: float | None = Field(gt=0, allow_inf_nan=False)
-    palette: list[str]
+    palette: list[Annotated[str, Field(pattern=r"^#[0-9a-f]{6}$")]] = Field(max_length=5)
 
 
 class Section(Record):
     kind: Kind
-    heading: str = Field(min_length=1, max_length=60)
-    work_ids: list[int]
-    note: str = Field(max_length=200)
+    heading: text(60)
+    work_ids: list[int] = Field(max_length=MAX_WORKS)
+    note: text(200, least=0)
 
 
 class Exhibition(Record):
     id: str = Field(pattern=ID_PATTERN)
-    title: str = Field(min_length=1, max_length=60)
+    title: text(60)
     revision: int = Field(ge=1)
     mood: Mood
     works: list[Work] = Field(min_length=MIN_WORKS, max_length=MAX_WORKS)
@@ -69,6 +91,10 @@ class Exhibition(Record):
         return self
 
 
+def repeated(ids: list[int]) -> list[int]:
+    return sorted({i for i in ids if ids.count(i) > 1})
+
+
 def section_problems(sections: list[dict], wall: list[int]) -> list[str]:
     """Everything wrong with a layout plan, so the model can fix it in one go."""
     out = []
@@ -77,8 +103,8 @@ def section_problems(sections: list[dict], wall: list[int]) -> list[str]:
         name = f"section {n} ({s['kind']})"
         if not low <= len(ids) <= high:
             out.append(f"{name} needs {low if low == high else f'{low} to {high}'} work_ids but has {len(ids)}")
-        if len(set(ids)) != len(ids):
-            out.append(f"{name} repeats a work id")
+        if twice := repeated(ids):
+            out.append(f"{name} repeats {twice}")
         if strangers := [i for i in ids if i not in wall]:
             out.append(f"{name} uses {strangers}, which are not in this exhibition's works")
     return out
@@ -119,9 +145,13 @@ def folder() -> Path:
 
 
 def new_id(title: str) -> str:
+    """An id that no saved, deleted or damaged exhibition has used. Call while holding the lock."""
     ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower()
     slug = re.sub(r"[^a-z0-9]+", "-", ascii_title).strip("-")[:40].strip("-") or "exhibition"
-    return f"{slug}-{secrets.token_hex(4)}"
+    while True:
+        exhibition_id = f"{slug}-{secrets.token_hex(4)}"
+        if not any(os.path.lexists(f / f"{exhibition_id}.json") for f in (folder(), DATA / "previous")):
+            return exhibition_id
 
 
 def load(exhibition_id: str) -> dict:
@@ -130,6 +160,8 @@ def load(exhibition_id: str) -> dict:
         raise unknown
     path = folder() / f"{exhibition_id}.json"
     try:
+        if os.path.lexists(path) and not path.is_file():
+            raise ValueError("not an ordinary file")  # a pipe or folder could hang or crash the read
         ex = Exhibition.model_validate(json.loads(path.read_text("utf-8")))
         if ex.id != exhibition_id:
             raise ValueError("the id inside does not match the file name")
@@ -146,17 +178,26 @@ def load(exhibition_id: str) -> dict:
 def everything() -> list[dict]:
     """All exhibitions, newest first. A damaged file is marked and never hides the others."""
     try:
-        paths = sorted(folder().glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    except OSError:
+        names = os.listdir(folder())
+    except FileNotFoundError:
         return []
+    except OSError as e:  # guessing "none" here would let a duplicate title through
+        raise ToolError(f"The exhibitions folder cannot be read ({e.strerror or 'disk error'}). Nothing was changed. Tell the user to check the permissions of data/exhibitions.")
     out = []
-    for p in paths:
+    for name in names:
+        if not re.fullmatch(ID_PATTERN, name.removesuffix(".json")) or not name.endswith(".json"):
+            continue
         try:
-            ex = load(p.stem)
-            out.append({"id": ex["id"], "title": ex["title"], "works": len(ex["works"]), "revision": ex["revision"]})
+            changed = (folder() / name).stat().st_mtime
+        except OSError:
+            changed = 0
+        try:
+            ex = load(name.removesuffix(".json"))
+            out.append((changed, {"id": ex["id"], "title": ex["title"], "works": len(ex["works"]), "revision": ex["revision"]}))
         except ToolError:
-            out.append({"id": p.stem, "damaged": True})
-    return out
+            if os.path.lexists(folder() / name):  # not deleted a moment ago
+                out.append((changed, {"id": name.removesuffix(".json"), "damaged": True}))
+    return [e for _, e in sorted(out, key=lambda x: (-x[0], x[1]["id"]))]
 
 
 def title_owner(title: str) -> str | None:

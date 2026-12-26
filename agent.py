@@ -24,9 +24,11 @@ from google.genai import errors, types
 HERE = Path(__file__).parent
 MAX_STEPS = 14
 CALL_SECONDS = 60
+TOOL_SECONDS = 120  # longer than the server ever needs: 90 for downloads, 10 for the lock
 RUN_SECONDS = 240
 MAX_PROMPT = 500
 LLM_TRIES = 4
+BLOCKED = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "MODEL_ARMOR"}
 
 SYSTEM = """You are the curator of the Night Museum. You turn one request into a small exhibition of real paintings, using only the tools you are given.
 
@@ -48,6 +50,7 @@ Working
 - An exhibition has 2 to 8 works. If the request asks for more or fewer, do not guess: say the limit and offer the nearest size.
 - Read an exhibition before changing it. Never say a change is done while it waits for the user.
 - If the request asks for something no tool can do, do the rest and say what you could not do.
+- If something was refused or not saved, say that in your first sentence. Never write as if it was made.
 - Finish with two or three plain sentences: what you made, the idea behind the order, and any shortfall."""
 
 
@@ -66,10 +69,10 @@ class RunLog:
     """One run as JSON lines for machines and Markdown for people. Secrets are removed from both."""
 
     def __init__(self, folder: Path, secrets: list[str] | None = None, listen=None):
-        folder.mkdir(parents=True, exist_ok=True)
         stem = f"run_{datetime.now():%Y%m%d_%H%M%S_%f}"
         self.path, self.md, self.events = folder / f"{stem}.jsonl", folder / f"{stem}.md", []
         self.secrets, self.listen, self.start = [s for s in secrets or [] if s], listen, time.monotonic()
+        self.working = True
 
     def add(self, kind: str, **data) -> None:
         line = json.dumps({"t": round(time.monotonic() - self.start, 2), "event": kind} | data, ensure_ascii=False, default=str)
@@ -77,10 +80,16 @@ class RunLog:
             line = line.replace(s, "[removed]")
         event = json.loads(line)
         self.events.append(event)
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(line + "\n")
-        with self.md.open("a", encoding="utf-8") as f:
-            f.write(self.readable(event))
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+            with self.md.open("a", encoding="utf-8") as f:
+                f.write(self.readable(event))
+        except OSError as e:  # a full disk must not stop the run or hide its result
+            if self.working:
+                print(f"The run log cannot be written ({e.strerror}). The run continues.", file=sys.stderr)
+            self.working = False
         if self.listen:
             self.listen(event)
 
@@ -118,8 +127,17 @@ class GeminiModel:
                 await asyncio.sleep(wait)
 
 
+class Unfinished(Exception):
+    """The run must end here, with this message for the user."""
+
+
+CHECK = "Check the saved exhibitions before trying again."
+
+
 def explain(e: Exception) -> str:
     """What the user should do about a model problem. The raw message can hold request details, so it is not shown."""
+    if isinstance(e, Unfinished):
+        return str(e)
     code = getattr(e, "code", None)
     if code in (401, 403) or (code == 400 and "api key" in str(e).lower()):
         return "Gemini refused the API key. Check GEMINI_API_KEY, then try again."
@@ -128,15 +146,27 @@ def explain(e: Exception) -> str:
     if code == 429:
         return "The Gemini usage limit was reached. Wait a minute, then try again."
     if isinstance(e, TimeoutError):
-        return "The run took too long and was stopped. Anything already saved is safe. Try again."
-    return f"The curator had a problem ({type(e).__name__}{f' {code}' if code else ''}). Anything already saved is safe. Try again."
+        return f"Gemini did not answer in time, so I stopped. Anything already saved is safe. {CHECK}"
+    return f"The curator had a problem ({type(e).__name__}{f' {code}' if code else ''}). Anything already saved is safe. {CHECK}"
+
+
+async def use_tool(client: Client, tool, args: dict, log: RunLog) -> tuple[bool, str]:
+    """Run one tool to its end. The run's time limit never cuts it off, because the server would carry on unseen."""
+    try:
+        async with asyncio.timeout(TOOL_SECONDS):
+            r = await client.call_tool(tool.name, args, raise_on_error=False)
+        return not r.is_error, "\n".join(b.text for b in r.content if b.type == "text")
+    except Exception as e:
+        reads = bool(tool.annotations and tool.annotations.read_only_hint)
+        why = "did not answer in time" if isinstance(e, TimeoutError) else "stopped working"
+        log.add("tool", tool=tool.name, args=args, ok=False, result=f"The museum server {why} ({type(e).__name__}).")
+        raise Unfinished(f"The museum server {why}. " + ("Nothing was changed. Try again." if reads else f"The change may or may not have been saved. {CHECK}")) from e
 
 
 async def run_agent(client: Client, model, prompt: str, log: RunLog, context: str = "Nothing is on screen yet.") -> str:
     """Think, call tools, read the results, repeat. Always returns a final message for the user."""
     try:
-        async with asyncio.timeout(RUN_SECONDS):
-            answer = await _loop(client, model, prompt, log, context)
+        answer = await _loop(client, model, prompt, log, context)
     except Exception as e:
         log.add("problem", type=type(e).__name__, code=getattr(e, "code", None))
         answer = explain(e)
@@ -151,42 +181,51 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str) -
     contents = [types.Content(role="user", parts=[types.Part(text=f"{prompt}\n\n[On screen now: {context}]")])]
     failed: set[str] = set()
     blanks = 0
+    deadline = asyncio.get_running_loop().time() + RUN_SECONDS
 
     for _ in range(MAX_STEPS):
-        reply = await model.ask(contents, declared, log)
+        async with asyncio.timeout_at(deadline):  # covers thinking only; a tool call always finishes
+            reply = await model.ask(contents, declared, log)
         candidate = reply.candidates[0] if reply.candidates else None
         parts = (candidate.content.parts if candidate and candidate.content else None) or []
         calls = [p.function_call for p in parts if p.function_call]
         text = "".join(p.text for p in parts if p.text and not p.thought).strip()
         thoughts = "\n".join(p.text for p in parts if p.text and p.thought).strip()
         usage = reply.usage_metadata
-        log.add("model", thoughts=thoughts, text=text, calls=[{"tool": c.name, "args": dict(c.args or {})} for c in calls],
+        ended = getattr(candidate.finish_reason, "name", None) if candidate else None
+        blocked = getattr(getattr(reply.prompt_feedback, "block_reason", None), "name", None) or (ended if ended in BLOCKED else None)
+        whole = ended in (None, "STOP", "FINISH_REASON_UNSPECIFIED")
+        log.add("model", ended=blocked or ended, thoughts=thoughts, text=text, calls=[{"tool": c.name, "args": dict(c.args or {})} for c in calls],
                 tokens=usage.total_token_count if usage else None)
-        if not calls:
-            if text:
+        if blocked:
+            raise Unfinished("Gemini declined this request. Anything already saved is safe. Try different words.")
+        if not calls or not whole:
+            if text and whole:
                 return text
-            blanks += 1  # an empty or malformed reply: say so once, then give up
+            blanks += 1  # empty, cut off or malformed: never act on half a reply. Say so once, then give up
             if blanks > 1:
-                return "The curator did not give an answer. Anything already saved is safe. Try again."
-            contents.append(types.Content(role="user", parts=[types.Part(text="Your last reply was empty. Continue with a tool call or a final answer.")]))
+                raise Unfinished(f"The curator did not give a complete answer. Anything already saved is safe. {CHECK}")
+            contents.append(types.Content(role="user", parts=[types.Part(text="Your last reply was empty or cut off, so nothing in it was used. Continue with a tool call or a final answer.")]))
             continue
 
         contents.append(candidate.content)
         answers = []
         for call in calls:
+            if asyncio.get_running_loop().time() > deadline:
+                raise Unfinished(f"The run took too long, so I stopped. Anything already saved is safe. {CHECK}")
             args = dict(call.args or {})
-            key = call.name + json.dumps(args, sort_keys=True, default=str)
-            if call.name not in tools:
-                ok, result = False, f"There is no tool called {call.name}. Use one of: {', '.join(tools)}."
+            key = f"{call.name}" + json.dumps(args, sort_keys=True, default=str)
+            name = call.name or "unnamed"
+            if name not in tools:
+                ok, result = False, f"There is no tool called {name}. Use one of: {', '.join(tools)}."
             elif key in failed:
                 ok, result = False, "You already made exactly this call and it failed. Change the arguments, or stop and tell the user."
             else:
-                r = await client.call_tool(call.name, args, raise_on_error=False)
-                ok, result = not r.is_error, "\n".join(b.text for b in r.content if b.type == "text")
+                ok, result = await use_tool(client, tools[name], args, log)
             if not ok:
                 failed.add(key)
-            log.add("tool", tool=call.name, args=args, ok=ok, result=result)
-            part = types.Part.from_function_response(name=call.name, response={"result" if ok else "error": result})
+            log.add("tool", tool=name, args=args, ok=ok, result=result)
+            part = types.Part.from_function_response(name=name, response={"result" if ok else "error": result})
             part.function_response.id = call.id  # say which call this answers
             answers.append(part)
         contents.append(types.Content(role="user", parts=answers))
@@ -196,7 +235,7 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str) -
 def museum(data: Path, scopes: str = "museum:read museum:write") -> Client:
     """Start our MCP server as a child process. It gets only what it needs, so never the Gemini key."""
     env = {k: os.environ[k] for k in ("PATH", "HOME", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG") if k in os.environ}
-    env |= {"MUSEUM_DATA": str(data), "MUSEUM_SCOPES": scopes}
+    env |= {"MUSEUM_DATA": str(data), "MUSEUM_SCOPES": scopes, "FASTMCP_ENV_FILE": os.devnull}  # FastMCP would open .env
     return Client(StdioTransport(sys.executable, [str(HERE / "museum_server.py")], env=env))
 
 
@@ -209,6 +248,8 @@ def show(event: dict) -> None:
 
 
 async def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="replace")  # an old Windows console cannot show every title
     ask = argparse.ArgumentParser(description="Ask the Night Museum curator for one exhibition.")
     ask.add_argument("prompt")
     ask.add_argument("--data", type=Path, default=HERE / "data")
@@ -226,8 +267,16 @@ async def main() -> int:
         return 2
     model = GeminiModel(os.environ.get("GEMINI_MODEL") or "gemini-3.8-flash", key)
     log = RunLog(a.logs, [key], show)
-    async with museum(a.data, "museum:read" if a.visitor else "museum:read museum:write") as client:
+    client = museum(a.data, "museum:read" if a.visitor else "museum:read museum:write")
+    try:
+        await client.__aenter__()
+    except Exception as e:
+        print(f"The museum server did not start ({type(e).__name__}). Run 'uv sync', then try again.", file=sys.stderr)
+        return 1
+    try:
         print(await run_agent(client, model, prompt, log))
+    finally:
+        await client.close()
     print(f"\nLog: {log.path}")
     return 0
 

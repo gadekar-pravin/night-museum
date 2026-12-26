@@ -1,6 +1,6 @@
 # Night Museum: specification
 
-**Status:** approved on 26 December 2026 after three independent reviews. Build step 1 passed; step 2 is next. No app code has been written. Facts marked *proven* were tested on 26 December 2026 in `../prototype` or a throwaway probe.
+**Status:** approved on 26 December 2026 after three independent reviews. Build step 1 passed; step 2 is next. Facts marked *proven* were tested on 26 December 2026 in `../prototype` or a throwaway probe.
 
 ## 1. The idea
 
@@ -123,7 +123,7 @@ Every write checks each new artwork id with the museum again, whether or not it 
 
 ## 4. Permission and approval
 
-**Visitor mode (read-only).** Start with `uv run python studio.py --visitor`. The server reads `MUSEUM_SCOPES`: `museum:read`, or `museum:read museum:write`. If it is missing or not recognised, the server allows reading only. In visitor mode every write tool, including `decide_change`, is refused, and approval buttons are shown but disabled. There is no switch on the page, so a visitor cannot promote themselves.
+**Visitor mode (read-only).** Start with `uv run python studio.py --visitor`. The server checks permission before anything else, even before the arguments. It reads `MUSEUM_SCOPES`: `museum:read`, or `museum:read museum:write`. If it is missing or not recognised, the server allows reading only. In visitor mode every write tool, including `decide_change`, is refused, and approval buttons are shown but disabled. There is no switch on the page, so a visitor cannot promote themselves.
 
 **Approval.**
 
@@ -182,7 +182,7 @@ The agent sends up to 5 sections. Each has `kind`, `heading`, `work_ids` and `no
 
 - The lesson's loop with native function calling. Tools come from `list_tools()`; none are written into the prompt.
 - Default model `gemini-3.8-flash`, the one verified in Session 3. `GEMINI_MODEL` can change it.
-- Limits: 14 steps, 60 seconds per model call, 4 minutes per run, one run at a time, 500 characters per prompt.
+- Limits: 14 steps, 60 seconds per model call, 4 minutes per run (no new model or tool call starts after that), 90 seconds of downloads per tool call, one run at a time, 500 characters per prompt.
 - A busy or rate-limited model is retried with a visible wait. An identical failing call is stopped the second time.
 - The model receives short results: no image data and no page JSON.
 - Museum text arrives in a field marked as museum data, and the system rules say it is never an instruction. This lowers the risk of a trick but cannot remove it. The firm protection is that nothing can be taken down without your click.
@@ -205,6 +205,7 @@ The agent sends up to 5 sections. Each has `kind`, `heading`, `work_ids` and `no
 | Change already waiting, any write | No | Ask the user to decide on the page first |
 | Title already used | No | The existing id, and "call `get_exhibition`" |
 | Museum not answering | 3 tries, always before any file is touched | Nothing was changed. Tell the user to try again later |
+| Museum server lost during a change | Never | The run ends. The user is told that the change may or may not be saved, and to check |
 | Save not confirmed | Never | Call `list_exhibitions` or `get_exhibition` to check before trying again |
 | Damaged file | No | It was left untouched. Tell the user which file to repair or remove, and where the last good copy is |
 | Picture missing or broken | No | Choose a different work |
@@ -272,6 +273,7 @@ The second test prompt is: "Create an exhibition called *Moonlight* with five qu
 1. **Agent and layout plan.** Real Gemini, `search_art`, `create_exhibition`, plain output.
    *Pass:* in 3 of 3 runs the main prompt gives six different works, valid sections and a `face_to_face`. The moonlight prompt gives a different ordered list of section kinds. If this fails, keep only `journey`, `face_to_face` and `spotlight` before building any UI.
    *Result, 26 December 2026: passed.* In two rounds, Monsoon was valid 6 of 6 times with a `face_to_face`, and Moonlight gave `journey`, `colour_story`, `spotlight`. "Quantum computing" ended honestly. Runs took 20 to 100 seconds. Round 1 led to three fixes: moods now describe subjects (every page had been indigo), search results give the picture's shape (a thin scroll had been used in comparisons), and searching stops sooner (15 searches fell to 4). Logs: `logs/step1` and `logs/step1-rerun`.
+   *Code review, 26 December 2026:* two advisors reviewed the code, and one checked the fixes. Fixed: a save could finish unseen after the time limit, one odd file could hide every exhibition, a new id could repeat an old one, and download limits were too loose. Checking labels against the museum also showed that search had cut its text short, which led to a wrong fact ("the peak month") in three runs; the curator now reads all the text visitors can open. Logs: `logs/step1-reviewed`.
    *Still weak:* the order is sensible but not strict; the clearest "first cloud" work came second to fourth in the last three runs. `timeline` was never chosen.
 2. **Files and permission.** All tools, visitor mode, approval.
    *Pass:* all contract tests, including races and damaged files.

@@ -234,6 +234,7 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str, s
     contents = [types.Content(role="user", parts=[types.Part(text=f"{prompt}\n\n[On screen now: {context}]")])]
     failed: set[str] = set()
     asked = False  # whether the user was asked something in this run
+    hurried = False  # whether the curator was told to finish
     blanks = 0
     deadline = asyncio.get_running_loop().time() + RUN_SECONDS
 
@@ -304,8 +305,9 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str, s
             part = types.Part.from_function_response(name=name, response={"result" if ok else "error": result})
             part.function_response.id = call.id  # say which call this answers
             answers.append(part)
-        if step == MAX_STEPS - HURRY:
-            answers.append(types.Part(text=f"You have {HURRY} steps left. Do not search any more. Finish with what you have, and say what is missing."))
+        if step >= MAX_STEPS - HURRY and not hurried:  # not only at that step: its reply may have been empty
+            hurried = True
+            answers.append(types.Part(text=f"You have {MAX_STEPS - step} steps left. Do not search any more. Finish with what you have, and say what is missing."))
         contents.append(types.Content(role="user", parts=answers))
     return f"I stopped after {MAX_STEPS} steps without finishing. Anything already saved is safe. Try a simpler request."
 

@@ -3,7 +3,9 @@ import asyncio
 import io
 import json
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastmcp import Client
@@ -51,7 +53,7 @@ def world(tmp_path, monkeypatch):
 
     monkeypatch.setattr(store, "DATA", tmp_path / "data")
     monkeypatch.setattr(museum_api, "download", download)
-    monkeypatch.setattr(museum_api.time, "sleep", lambda s: None)
+    monkeypatch.setattr(museum_api, "time", SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic))  # only there: the tests' own waits must stay real
     monkeypatch.setattr(server, "SCOPES", {"museum:read", "museum:write"})
     return art
 

@@ -66,7 +66,7 @@ The curator starts with the first five tools and `create_exhibition`. It gets th
 uv run pytest
 ```
 
-483 tests, without an LLM or the internet. They cover the tool contracts, permissions, approval, damaged files, simultaneous edits and the page. Output: [logs/final/tests.txt](logs/final/tests.txt).
+487 tests, without an LLM or the internet. They cover the tool contracts, permissions, approval, damaged files, simultaneous edits and the page. Output: [logs/final/tests.txt](logs/final/tests.txt).
 
 ## Files
 

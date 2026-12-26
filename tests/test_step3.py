@@ -499,7 +499,7 @@ def test_a_reload_catches_up(studio):
         for _ in range(200):
             if len(s.events) == 2:
                 break
-            threading.Event().wait(0.01)  # the pretend museum switches time.sleep off
+            time.sleep(0.01)
         page = c.get("/").text
         assert "Make Monsoon" in page and "create_exhibition" in page
         post(c, "stop")

@@ -143,7 +143,7 @@ def brief(tool: str, ok: bool, result: str) -> str:
     if tool == "show_exhibition":
         return result.replace("The user now sees", "You now see").replace("The page also asks the user", "The page also asks you").replace("at revision", "in version").replace("_", " ")
     if tool == "ask_user":
-        return result.split(". ")[0].replace("The user", "You") + "."
+        return re.split(r"\. (?=Its id is |Decide yourself|Nothing is decided)", result)[0].replace("The user", "You", 1) + "."  # a title may hold a full stop, such as St. Jerome
     try:
         r = json.loads(result)
     except ValueError:

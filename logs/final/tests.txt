@@ -1,9 +1,9 @@
 Full test run of the handed-in version, 26 December 2026
-test_disclosure.py: 12 passed in 0.98s
-test_how.py: 8 passed in 0.45s
-test_question.py: 29 passed in 2.20s
-test_step1.py: 131 passed in 8.70s
-test_step2.py: 110 passed in 6.99s
-test_step3.py: 103 passed in 5.61s
-test_step4.py: 54 passed in 4.53s
-test_zoom.py: 36 passed in 14.44s
+test_disclosure.py: 12 passed in 0.74s
+test_how.py: 8 passed in 0.36s
+test_question.py: 33 passed in 2.08s
+test_step1.py: 131 passed in 8.50s
+test_step2.py: 110 passed in 6.76s
+test_step3.py: 103 passed in 5.21s
+test_step4.py: 54 passed in 4.24s
+test_zoom.py: 36 passed in 14.29s

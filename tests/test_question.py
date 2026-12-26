@@ -232,3 +232,27 @@ def test_every_tool_has_plain_words():
 def test_the_design_line_names_each_kind_once():
     kinds = lambda *k: web.layouts.design([{"kind": x} for x in k])
     assert kinds("journey").endswith(": a journey.") and kinds("journey", "spotlight", "journey", "timeline").endswith(": a journey, a spotlight and a timeline.")
+
+
+@pytest.mark.parametrize("result, line", [
+    ("The user picked 'St. Jerome in the Desert. A Study'. Its id is 7. Build on it, and do not ask again.", "You picked 'St. Jerome in the Desert. A Study'."),
+    ("The user picked 'The user. A portrait'. Its id is 7. Build on it, and do not ask again.", "You picked 'The user. A portrait'."),
+    ("The user let the curator choose. Decide yourself, and do not ask again.", "You let the curator choose."),
+])
+def test_the_log_shows_the_whole_title_that_was_picked(result, line):
+    assert web.brief("ask_user", True, result) == line
+
+
+def test_the_reminder_to_finish_survives_an_empty_reply(tmp_path):
+    """The reply at the very step of the reminder may be blank. The curator must still be told, once."""
+    turn, told = [0], []
+
+    class Blank(Script):
+        async def ask(self, contents, tools, log):
+            turn[0] += 1
+            told[:] = [p.text for c in contents for p in c.parts if p.text and "steps left" in p.text]
+            if turn[0] == agent.MAX_STEPS - agent.HURRY:
+                return says()
+            return says("Done.") if turn[0] == agent.MAX_STEPS else says(None, ("search_art", {"query": f"rain {turn[0]}"}))
+    assert loop(Blank(says("x")), tmp_path, None) == "Done."
+    assert len(told) == 1 and f"You have {agent.HURRY - 1} steps left" in told[0]

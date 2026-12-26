@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import tempfile
+import time
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
@@ -71,6 +72,16 @@ class Section(Record):
     note: text(200, least=0)
 
 
+class Change(Record):
+    """Something that would take a work down. It waits here, on the saved record, until the user decides."""
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    action: Literal["swap", "remove", "delete"]
+    work_id: int | None
+    new: Work | None
+    sections: list[Section] = Field(max_length=MAX_SECTIONS)  # for a swap: the page afterwards, with its new words
+    reason: text(200)
+
+
 class Exhibition(Record):
     id: str = Field(pattern=ID_PATTERN)
     title: text(60)
@@ -78,7 +89,7 @@ class Exhibition(Record):
     mood: Mood
     works: list[Work] = Field(min_length=MIN_WORKS, max_length=MAX_WORKS)
     sections: list[Section] = Field(min_length=1, max_length=MAX_SECTIONS)
-    change: None = None
+    change: Change | None = None
 
     @model_validator(mode="after")
     def consistent(self):
@@ -86,8 +97,19 @@ class Exhibition(Record):
         problems = section_problems([s.model_dump() for s in self.sections], ids)
         if len(set(ids)) != len(ids):
             problems.append("a work appears twice")
+        if c := self.change:
+            if (c.action == "swap") != (c.new is not None) or (c.action == "delete") != (c.work_id is None):
+                problems.append("the waiting change is incomplete")
+            elif c.action != "delete" and (c.work_id not in ids or c.new and c.new.id in ids):
+                problems.append("the waiting change does not fit the wall")
+            else:  # a swap may change a section's words, never its kind, its works or its place
+                page = sections_with(self.model_dump(), c.work_id, c.new.id) if c.new else []
+                if [(s.kind, s.work_ids) for s in c.sections] != [(s["kind"], s["work_ids"]) for s in page]:
+                    problems.append("the waiting change does not fit the page")
         if problems:
             raise ValueError("; ".join(problems))
+        if self.change and self.change.action != "delete":
+            Exhibition.model_validate(after(self.model_dump()))  # approving must never create a damaged file
         return self
 
 
@@ -110,6 +132,68 @@ def section_problems(sections: list[dict], wall: list[int]) -> list[str]:
     return out
 
 
+def one_journey(title: str, ids: list[int]) -> dict:
+    return {"kind": "journey", "heading": title, "work_ids": ids, "note": ""}
+
+
+def sections_without(ex: dict, work_id: int) -> list[dict]:
+    """The page once a work is gone: it leaves every section, and a section left with too few works goes too."""
+    kept = [s | {"work_ids": [i for i in s["work_ids"] if i != work_id]} for s in ex["sections"]]
+    kept = [s for s in kept if len(s["work_ids"]) >= COUNTS[s["kind"]][0]]
+    return kept or [one_journey(ex["title"], [w["id"] for w in ex["works"] if w["id"] != work_id])]
+
+
+def sections_with(ex: dict, old: int, new: int) -> list[dict]:
+    """The page with one work in another's place."""
+    return [s | {"work_ids": [new if i == old else i for i in s["work_ids"]]} for s in ex["sections"]]
+
+
+def after(ex: dict) -> dict:
+    """The exhibition if the waiting swap or removal is approved. The preview and the approval both use this."""
+    c = ex["change"]
+    works = [c["new"] if w["id"] == c["work_id"] else w for w in ex["works"]]
+    return ex | {"works": [w for w in works if w], "sections": c["sections"] or sections_without(ex, c["work_id"]), "change": None}
+
+
+def effects(ex: dict) -> list[str]:
+    """Everything the waiting change does, in plain words for the approval card."""
+    c = ex["change"]
+    if c["action"] == "delete":
+        return [f"All {len(ex['works'])} works come down and the exhibition leaves the list.", f"A copy stays in data/previous/{ex['id']}.json."]
+    new, out = after(ex), []
+    if c["action"] == "swap":
+        out.append("The new work takes the same place on the wall and on the page.")
+        for n, (old, s) in enumerate(zip(ex["sections"], new["sections"]), 1):
+            if old["heading"] != s["heading"]:
+                out.append(f"Section {n} '{old['heading']}' will be called '{s['heading']}'.")
+            if old["note"] != s["note"]:
+                out.append(f"The text of section {n} will be: {s['note']}" if s["note"] else f"Section {n} loses its text: {old['note']}")
+        return out
+    left = [len([i for i in s["work_ids"] if i != c["work_id"]]) for s in ex["sections"]]
+    least = [COUNTS[s["kind"]][0] for s in ex["sections"]]
+    for n, (s, now, need) in enumerate(zip(ex["sections"], left, least), 1):
+        if now < need:
+            out.append(f"Section {n} '{s['heading']}' also goes, because it needs {need} work{'s' if need > 1 else ''}.")
+        elif now < len(s["work_ids"]):
+            out.append(f"Section {n} '{s['heading']}' keeps its text and its other {now} work{'s' if now > 1 else ''}.")
+    if all(now < need for now, need in zip(left, least)):
+        out.append("One carousel of the remaining works replaces the page.")
+    placed = lambda e: {i for s in e["sections"] for i in s["work_ids"]}
+    out += [f"'{w['title']}' stays on the wall but is in no section." for w in new["works"] if w["id"] in placed(ex) - placed(new)]
+    return out or ["The page stays as it is, because no section shows this work."]
+
+
+def patiently(action, *args):
+    """Windows refuses to replace or remove a file while someone reads it. That passes in a moment, so try again."""
+    for wait in (0.02, 0.05, 0.1, None):
+        try:
+            return action(*args)
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 def write_atomic(path: Path, content: bytes) -> None:
     """The file is either the old version or the new one, never half of each."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -119,7 +203,7 @@ def write_atomic(path: Path, content: bytes) -> None:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        patiently(os.replace, tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -162,7 +246,7 @@ def load(exhibition_id: str) -> dict:
     try:
         if os.path.lexists(path) and not path.is_file():
             raise ValueError("not an ordinary file")  # a pipe or folder could hang or crash the read
-        ex = Exhibition.model_validate(json.loads(path.read_text("utf-8")))
+        ex = Exhibition.model_validate(json.loads(patiently(path.read_text, "utf-8")))
         if ex.id != exhibition_id:
             raise ValueError("the id inside does not match the file name")
         return ex.model_dump()
@@ -200,21 +284,37 @@ def everything() -> list[dict]:
     return [e for _, e in sorted(out, key=lambda x: (-x[0], x[1]["id"]))]
 
 
-def title_owner(title: str) -> str | None:
-    return next((e["id"] for e in everything() if e.get("title", "").casefold() == title.casefold()), None)
+def title_owner(title: str, besides: str = "") -> str | None:
+    return next((e["id"] for e in everything() if e["id"] != besides and e.get("title", "").casefold() == title.casefold()), None)
 
 
 def title_taken(owner: str, title: str) -> ToolError:
     return ToolError(f"'{title}' is already saved as {owner}. Nothing was changed. Call get_exhibition with that id; use a new title only if the user wants a second exhibition.")
 
 
+def keep_copy(ex: dict) -> None:
+    """The wall as it was. A waiting change is left out, so putting the copy back by hand never revives a decided one."""
+    ex = ex | ({"change": None, "revision": ex["revision"] + 1} if ex["change"] else {})
+    write_atomic(DATA / "previous" / f"{ex['id']}.json", Exhibition.model_validate(ex).model_dump_json(indent=2).encode())
+
+
 def save(ex: dict) -> None:
-    """Call only while holding the lock. Keeps the last good version first."""
+    """Call only while holding the lock. Keeps the version before it first."""
     body = Exhibition.model_validate(ex).model_dump_json(indent=2).encode()
     path = folder() / f"{ex['id']}.json"
     try:
         if path.exists():
-            write_atomic(DATA / "previous" / path.name, path.read_bytes())
+            keep_copy(Exhibition.model_validate_json(path.read_bytes()).model_dump())
         write_atomic(path, body)
     except OSError as e:
         raise ToolError(f"The save was not confirmed ({e.strerror or 'disk error'}). Do not try again yet. Call list_exhibitions or get_exhibition to check, then tell the user to check disk space and folder permissions.")
+
+
+def delete(ex: dict) -> None:
+    """Call only while holding the lock."""
+    path = folder() / f"{ex['id']}.json"
+    try:
+        keep_copy(ex)
+        patiently(path.unlink)
+    except OSError as e:
+        raise ToolError(f"The deletion was not confirmed ({e.strerror or 'disk error'}). Look at the list again to check, then at the permissions of the data folder.")

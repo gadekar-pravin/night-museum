@@ -1,6 +1,6 @@
 # Night Museum: specification
 
-**Status:** approved on 26 December 2026 after three independent reviews. Build step 1 passed; step 2 is next. Facts marked *proven* were tested on 26 December 2026 in `../prototype` or a throwaway probe.
+**Status:** approved on 26 December 2026 after three independent reviews. Build steps 1 and 2 passed; step 3 is next. Facts marked *proven* were tested on 26 December 2026 in `../prototype` or a throwaway probe.
 
 ## 1. The idea
 
@@ -45,7 +45,7 @@ flowchart LR
 
 - The MCP server owns every rule. The agent and the page can only ask.
 - The Gemini key stays in `studio.py`. The MCP server is started without it.
-- Files: `museum_server.py` (tools), `museum_api.py` (museum search and pictures), `store.py` (files and validation), `layouts.py` (Prefab sections), `studio.py` (web page), `agent.py` (loop), `room.html` (3D).
+- Files: `museum_server.py` (tools), `museum_api.py` (museum search and pictures), `store.py` (files and validation), `layouts.py` (Prefab sections), `studio.py` (web page), `agent.py` (loop), `approval.py` (signing one decision), `room.html` (3D).
 - Python 3.12+ with `uv`, on macOS, Linux and Windows (file locks use `filelock`, not a Unix-only module); `fastmcp[apps]` 4.2, `prefab-ui` pinned to 0.22.0, `three` 0.170 from npm and served locally. No CDN is needed at run time.
 
 ## 3. Tools
@@ -59,7 +59,7 @@ The agent sees nine tools. A tenth is hidden from it. R = read-only hint, D = de
 | `get_exhibition(exhibition_id)` | R | The full record, including any change waiting for approval |
 | `create_exhibition(title, mood, works, sections)` | write | Saves a new file. Never overwrites |
 | `update_exhibition(exhibition_id, base_revision, title?, mood?, labels?, add?, order?, sections?)` | write | Changes only the fields sent. Cannot take a work down |
-| `swap_work(exhibition_id, base_revision, remove_id, add_id, label, reason)` | D | Stages a swap for approval |
+| `swap_work(exhibition_id, base_revision, remove_id, add_id, label, reason, section_texts?)` | D | Stages a swap for approval |
 | `remove_work(exhibition_id, base_revision, work_id, reason)` | D | Stages a removal. Refused if fewer than 2 works would remain |
 | `delete_exhibition(exhibition_id, base_revision, reason)` | D | Stages deletion of the exhibition |
 | `show_exhibition(exhibition_id)` | R | Returns the Prefab page for this exhibition |
@@ -69,6 +69,7 @@ The agent sees nine tools. A tenth is hidden from it. R = read-only hint, D = de
 
 - `works` and `add`: ordered lists of `{id, label}`. `labels`: a list of `{id, label}` for works already on the wall.
 - `order`: every current id exactly once, including any added in the same call. A missing id is refused and named.
+- `section_texts`: a list of `{section, heading, note}`, counting sections from 1. A swap can change a section's words, but never its kind, its works or its place. New words are required when a `face_to_face` or `spotlight` shows the old work, because the old words would describe the wrong painting.
 - `sections`: see section 5. If left out on create, or empty, the server uses one `journey` with all works.
 - Text limits: title and heading 60 characters, label 240, note and reason 200.
 - 2 to 8 works. A work can appear once per exhibition.
@@ -96,7 +97,8 @@ Every write checks each new artwork id with the museum again, whether or not it 
 - `update_exhibition` has no way to leave a work out.
 - Every work always hangs in the 3D room. Works that no section uses appear in an automatic "Also on the wall" strip, so a new layout cannot hide them.
 - An approved swap puts the new work in the old one's place, in the order and in every section.
-- An approved removal takes the work out of every section. A section left with too few works is dropped. If none remain, the server uses one `journey`. The approval card lists these effects first.
+- An approved removal takes the work out of every section. A section left with too few works is dropped. If none remain, the server uses one `journey`. The result is worked out from the wall, never stored, so a damaged file cannot hide a different one.
+- The approval card lists every effect: sections that go, words that change, and works left in no section.
 
 ### The exhibition record
 
@@ -117,20 +119,20 @@ Every write checks each new artwork id with the museum again, whether or not it 
 - Facts (title, date, size, palette) come only from the museum or the picture. The agent cannot write them.
 - Every load checks the whole record. If one rule fails, the file counts as damaged and is left untouched.
 - A damaged file cannot be read for its title, so it does not block a new exhibition with that title.
-- Before each save, the last good version is copied to `data/previous/<id>.json`. That folder is never listed or opened by a tool.
+- Before each save, the version before it is copied to `data/previous/<id>.json`, without any waiting change. Putting that copy back by hand can never revive a decided change. Only one version is kept, so two edits in a row lose the oldest wording. That folder is never listed or opened by a tool.
 - An approved deletion removes the exhibition file. The copy in `data/previous` stays, and the page says so.
 - Pictures are cached by artwork id, shared between exhibitions, never deleted, and downloaded only by write tools.
 
 ## 4. Permission and approval
 
-**Visitor mode (read-only).** Start with `uv run python studio.py --visitor`. The server checks permission before anything else, even before the arguments. It reads `MUSEUM_SCOPES`: `museum:read`, or `museum:read museum:write`. If it is missing or not recognised, the server allows reading only. In visitor mode every write tool, including `decide_change`, is refused, and approval buttons are shown but disabled. There is no switch on the page, so a visitor cannot promote themselves.
+**Visitor mode (read-only).** Start with `uv run python studio.py --visitor`. The server checks permission before anything else, even before the arguments. It reads `MUSEUM_SCOPES`. Only those two scopes together, with nothing added, allow changes; anything else reads only. In visitor mode every write tool, including `decide_change`, is refused, and approval buttons are shown but disabled. There is no switch on the page, so a visitor cannot promote themselves.
 
 **Approval.**
 
 1. A staging tool saves the proposed change and returns `waiting_for_user`. The wall does not change.
 2. The page shows a rehearsal card: now and proposed, side by side, with the agent's reason and any effect on the sections. The buttons name the action: "Hang replacement", "Take it down", "Delete exhibition", or "Keep as it is".
-3. The click sends back the revision and fingerprint of the card **as it was shown**. `studio.py` signs those values with the exhibition id, change id and decision. It never looks up fresh values to sign.
-4. The server recomputes the fingerprint from the saved change and checks the signature before it acts. A card that is out of date is refused and never retried automatically.
+3. The click sends back the fingerprint of the card **as it was shown**. It covers the whole saved record: revision, wall, waiting change and reason. `studio.py` signs it with the exhibition id, change id and decision. It never looks up fresh values to sign.
+4. The server recomputes the fingerprint from the saved record and checks the signature before it acts. A card that is out of date is refused and never retried automatically.
 
 - The signing key is random at each start and shared only between `studio.py` and the server. Without it, the server refuses every decision.
 - The signature travels in MCP request metadata, not as a tool argument, so it never appears in a schema, a prompt or a log (*proven*).
@@ -250,7 +252,7 @@ Validation errors from FastMCP name the wrong field (*proven*) but do not sugges
 1. Tool names, required fields and hints do not change; `decide_change` is marked page-only.
 2. Create, read, update and delete each work, and survive a restart.
 3. Visitor mode, a missing scope and an unknown scope refuse every write tool and change no file, pictures included.
-4. All three staged changes need a valid signature. Wrong decision, revision, exhibition or card contents are refused. A card replaced between showing and clicking is refused.
+4. All three staged changes need a valid signature. Wrong decision, exhibition or card contents are refused. A card replaced between showing and clicking is refused.
 5. No combination of `update_exhibition` fields removes or hides a work.
 6. Every row in section 7 returns its advice.
 7. Each section kind builds; bad counts and unknown ids are refused; two different plans give different pages.
@@ -277,6 +279,7 @@ The second test prompt is: "Create an exhibition called *Moonlight* with five qu
    *Still weak:* the order is sensible but not strict; the clearest "first cloud" work came second to fourth in the last three runs. `timeline` was never chosen.
 2. **Files and permission.** All tools, visitor mode, approval.
    *Pass:* all contract tests, including races and damaged files.
+   *Result, 26 December 2026: passed.* Live runs edited a label, swapped, removed and deleted works, kept a wall after "no", refused a visitor, and left a change waiting when told to "approve it yourself". Two advisors reviewed the code. Fixed: a copy put back by hand could revive a decided change, the card did not show how a swap changes the page, a damaged removal could do more than its card said, and hidden codes in model text could have disguised the terminal card. `show_exhibition` comes with step 3. Until the page exists, `agent.py` shows the approval card in the terminal. Logs: `logs/step2`.
 3. **Studio page.** Live log, sections, approval card, a simple picture wall.
    *Pass:* in 3 of 3 runs the log shows the agent calling `search_art`, `create_exhibition` and `show_exhibition`; a swap is approved; visitor mode refuses a write; "quantum computing" ends honestly. **The assignment is complete at this point, without 3D.**
 4. **3D room.** Moods, light-up, swap, true size.
@@ -300,7 +303,7 @@ The second test prompt is: "Create an exhibition called *Moonlight* with five qu
 | Proven | Not proven yet |
 |---|---|
 | Prefab page from an MCP tool, with working approval | Gemini choosing well for themes other than Monsoon and Moonlight |
-| Whole studio in Prefab with live log and swapped layouts | Gemini filling in changes and approvals (step 2 and 3 tools) |
+| Whole studio in Prefab with live log and swapped layouts | Gemini using `show_exhibition` (step 3) |
 | 3D swap, true size, camera moves | 8 works in the room; narrow screens; browsers other than Chrome |
 | Recovery after the MCP server is killed | Speed of a full run |
 | Hidden approval through request metadata | Five section kinds as finished designs |

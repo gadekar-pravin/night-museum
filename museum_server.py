@@ -1,28 +1,37 @@
 """Night Museum: the MCP server (stdio). It owns every rule; callers can only ask.
 
-Build step 1: search, create and read. Changing, approving and showing arrive in steps 2 and 3.
+Adding and editing save at once. Taking something down only leaves a proposal on the record: it happens
+when decide_change arrives with a valid signature from the page, which means that the user clicked.
+Build steps 1 and 2. show_exhibition arrives in step 3.
 Stdout belongs to the MCP protocol, so nothing here may print.
 """
 from __future__ import annotations
 
+import hmac
 import os
+import secrets
 from functools import partial
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
+from fastmcp.apps import AppConfig
 from fastmcp.exceptions import ToolError, ValidationError
 from fastmcp.server.middleware import Middleware
 from mcp_types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as FieldErrors
 
+import approval
 import museum_api
 import store
 from store import MAX_SECTIONS, MAX_WORKS, MIN_WORKS, Kind, Mood, clean
 
 READ = ToolAnnotations(read_only_hint=True, destructive_hint=False)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False)
-SCOPES = set(os.environ.get("MUSEUM_SCOPES", "").split())  # missing or unknown scopes allow reading only
+TAKE_DOWN = ToolAnnotations(read_only_hint=False, destructive_hint=True)
+SCOPES = set(os.environ.get("MUSEUM_SCOPES", "").split())  # anything but exactly CURATOR reads only
+CURATOR = {"museum:read", "museum:write"}
+APPROVAL_KEY = os.environ.get("MUSEUM_APPROVAL_KEY", "")
 
 mcp = FastMCP("night-museum", mask_error_details=True)
 
@@ -33,7 +42,7 @@ class HouseRules(Middleware):
     async def on_call_tool(self, context, call_next):
         tool = await mcp.get_tool(context.message.name)
         reads = bool(tool and tool.annotations and tool.annotations.read_only_hint)
-        if tool and not reads and "museum:write" not in SCOPES:
+        if tool and not reads and SCOPES != CURATOR:
             raise ToolError("Permission denied: this visitor connection can only read. Do not try again. Tell the user that changes need curator mode.")
         try:
             return await call_next(context)
@@ -42,7 +51,7 @@ class HouseRules(Middleware):
                 raise  # one of our own messages, already explained
             if reads:
                 raise ToolError("Something unexpected went wrong while reading. Nothing was changed. Do not repeat this call. Tell the user.") from None
-            raise ToolError("Something unexpected went wrong, so the change is not confirmed. Do not repeat this call. Call list_exhibitions to check what is saved, then tell the user.") from None
+            raise ToolError("Something unexpected went wrong, so the change is not confirmed. Do not repeat this call. Call list_exhibitions or get_exhibition to check what is saved, then tell the user.") from None
         except ValidationError as e:
             errors = e.__cause__.errors(include_url=False, include_input=False)[:6] if isinstance(e.__cause__, FieldErrors) else []
             seen = [f"{'.'.join(map(str, x['loc'])) or 'arguments'}: {x['msg']}" for x in errors] or ["they do not match the tool's schema"]
@@ -68,6 +77,92 @@ class SectionInput(BaseModel):
     note: str = Field(default="", max_length=200, description="One or two sentences for the visitor")
 
 
+class SectionText(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    section: int = Field(ge=1, le=MAX_SECTIONS, description="Which section, counting from 1 at the top of the page")
+    heading: str = Field(min_length=1, max_length=60)
+    note: str = Field(default="", max_length=200)
+
+
+ExhibitionId = Annotated[str, Field(max_length=60, description="An id from list_exhibitions")]
+Revision = Annotated[int, Field(ge=1, description="The revision you just read with get_exhibition")]
+Reason = Annotated[str, Field(min_length=1, max_length=200, description="Why, in one sentence for the user, based on the museum's text")]
+WorkId = Annotated[int, Field(ge=1, le=10**9)]
+Title = Annotated[str, Field(min_length=1, max_length=60)]
+MoodChoice = Annotated[Mood, Field(description="Wall colour and light. moss: rain, forests, gardens. indigo: night and moonlight. ember: dusk, fire, festivals. ivory: snow, daylight, ink on paper. charcoal: portraits, drama")]
+Sections = Annotated[list[SectionInput], Field(max_length=MAX_SECTIONS, description="The page design, top to bottom")]
+
+
+# ---------- helpers ----------
+def tidy(works: list[WorkInput], sections: list[SectionInput]) -> tuple[dict[int, str], list[dict], list[str]]:
+    """Clean the curator's text. Returns labels by id, the page plan, and everything that is wrong with them."""
+    ids = [w.id for w in works]
+    labels = {w.id: clean(w.label, 240) for w in works}
+    plan = [s.model_dump() | {"heading": clean(s.heading, 60), "note": clean(s.note, 200)} for s in sections]
+    problems = [f"the label for {i} is blank" for i, label in labels.items() if not label]
+    problems += [f"the heading of section {n} is blank" for n, s in enumerate(plan, 1) if not s["heading"]]
+    if twice := store.repeated(ids):
+        problems.append(f"{twice} appears more than once; send each id once")
+    return labels, plan, problems
+
+
+def refuse(problems: list[str], tool: str) -> None:
+    if problems:
+        raise ToolError("Nothing was saved. " + "; ".join(problems) + f". Fix these and call {tool} again.")
+
+
+def hang(labels: dict[int, str]) -> list[dict]:
+    """Fetch and check works. Call before taking the lock."""
+    facts = museum_api.together([partial(museum_api.fetch_work, i, store.DATA / "images") for i in labels])
+    return [f | {"label": labels[f["id"]]} for f in facts]
+
+
+def current(exhibition_id: str, base_revision: int) -> dict:
+    """The saved record, if the caller has seen its latest version and no change is waiting."""
+    ex = store.load(exhibition_id)
+    if ex["change"]:
+        raise ToolError("A change to this exhibition is waiting for the user, so nothing else can be changed yet. Ask the user to decide on it first.")
+    if ex["revision"] != base_revision:
+        raise ToolError(f"The exhibition has changed: it is at revision {ex['revision']}, not {base_revision}. Nothing was saved. Call get_exhibition, then try again with the new revision.")
+    return ex
+
+
+def receipt(ex: dict) -> dict:
+    placed = {i for s in ex["sections"] for i in s["work_ids"]}
+    return {"status": "saved", "exhibition_id": ex["id"], "revision": ex["revision"], "works": len(ex["works"]), "sections": [s["kind"] for s in ex["sections"]],
+            "not_in_any_section": [w["id"] for w in ex["works"] if w["id"] not in placed]}
+
+
+def card(ex: dict) -> dict:
+    """What the user sees before deciding, with the values that bind the decision to exactly this."""
+    c = ex["change"]
+    return {"exhibition_id": ex["id"], "change_id": c["id"], "action": c["action"], "effects": store.effects(ex), "fingerprint": approval.fingerprint(ex)}
+
+
+def propose(exhibition_id: str, base_revision: int, make) -> dict:
+    """Save a waiting change. The wall stays as it is."""
+    with store.locked():
+        ex = current(exhibition_id, base_revision)
+        change = {"id": secrets.token_hex(16), "work_id": None, "new": None, "sections": []} | make(ex)
+        ex |= {"revision": ex["revision"] + 1, "change": change}
+        store.save(ex)
+    return {"status": "waiting_for_user", "exhibition_id": ex["id"], "revision": ex["revision"], "action": change["action"], "effects": store.effects(ex),
+            "next": "Nothing has been taken down. Only the user can decide, on the page. Tell them what is waiting and stop."}
+
+
+def on_the_wall(ex: dict, work_id: int) -> None:
+    ids = [w["id"] for w in ex["works"]]
+    if work_id not in ids:
+        raise ToolError(f"Work {work_id} is not in this exhibition. Its works are {ids}. Nothing was saved.")
+
+
+def need_reason(reason: str) -> str:
+    if not (text := clean(reason, 200)):
+        raise ToolError("The reason was blank. Nothing was saved. Send one sentence that tells the user why.")
+    return text
+
+
+# ---------- tools the curator uses ----------
 @mcp.tool(annotations=READ)
 def search_art(
     query: Annotated[str, Field(min_length=1, max_length=80, description="One or two visual words, such as 'storm' or 'moonlight'")],
@@ -89,46 +184,174 @@ def list_exhibitions() -> dict:
 
 
 @mcp.tool(annotations=READ)
-def get_exhibition(exhibition_id: Annotated[str, Field(max_length=60)]) -> dict:
-    """Read one saved exhibition in full."""
-    return store.load(exhibition_id)
+def get_exhibition(exhibition_id: ExhibitionId) -> dict:
+    """Read one saved exhibition in full, with its revision and any change that is waiting for the user."""
+    ex = store.load(exhibition_id)
+    return ex | {"waiting": card(ex) if ex["change"] else None}
 
 
 @mcp.tool(annotations=WRITE)
 def create_exhibition(
-    title: Annotated[str, Field(min_length=1, max_length=60)],
-    mood: Annotated[Mood, Field(description="Wall colour and light. moss: rain, forests, gardens. indigo: night and moonlight. ember: dusk, fire, festivals. ivory: snow, daylight, ink on paper. charcoal: portraits, drama")],
+    title: Title,
+    mood: MoodChoice,
     works: Annotated[list[WorkInput], Field(min_length=MIN_WORKS, max_length=MAX_WORKS, description="2 to 8 works, in wall order")],
-    sections: Annotated[list[SectionInput], Field(max_length=MAX_SECTIONS, description="The page design, top to bottom")] = [],
+    sections: Sections = [],
 ) -> dict:
     """Save a new exhibition: its works, wall labels and page design. It never overwrites an existing one."""
     name = clean(title, 60)
     ids = [w.id for w in works]
-    plan = [s.model_dump() | {"heading": clean(s.heading, 60), "note": clean(s.note, 200)} for s in sections]
-    problems = store.section_problems(plan, ids)
-    if not name:
-        problems.append("the title is blank")
-    if twice := store.repeated(ids):
-        problems.append(f"works repeats {twice}; send each id once")
-    problems += [f"the label for {w.id} is blank" for w in works if not clean(w.label, 240)]
-    problems += [f"the heading of section {n} is blank" for n, s in enumerate(plan, 1) if not s["heading"]]
-    if problems:
-        raise ToolError("Nothing was saved. " + "; ".join(problems) + ". Fix these and call create_exhibition again.")
+    labels, plan, problems = tidy(works, sections)
+    refuse(problems + store.section_problems(plan, ids) + ([] if name else ["the title is blank"]), "create_exhibition")
     if owner := store.title_owner(name):
         raise store.title_taken(owner, name)
-    facts = museum_api.together([partial(museum_api.fetch_work, i, store.DATA / "images") for i in ids])  # before the lock
-    ex = {
-        "id": "", "title": name, "revision": 1, "mood": mood,
-        "works": [f | {"label": clean(w.label, 240)} for f, w in zip(facts, works)],
-        "sections": plan or [{"kind": "journey", "heading": name, "work_ids": ids, "note": ""}],
-        "change": None,
-    }
+    ex = {"id": "", "title": name, "revision": 1, "mood": mood, "works": hang(labels),
+          "sections": plan or [store.one_journey(name, ids)], "change": None}
     with store.locked():
         if owner := store.title_owner(name):
             raise store.title_taken(owner, name)
         ex["id"] = store.new_id(name)
         store.save(ex)
-    return {"status": "saved", "exhibition_id": ex["id"], "revision": 1, "works": len(ids), "sections": [s["kind"] for s in ex["sections"]]}
+    return receipt(ex)
+
+
+@mcp.tool(annotations=WRITE)
+def update_exhibition(
+    exhibition_id: ExhibitionId,
+    base_revision: Revision,
+    title: Title | None = None,
+    mood: MoodChoice | None = None,
+    labels: Annotated[list[WorkInput] | None, Field(max_length=MAX_WORKS, description="New labels for works already on the wall")] = None,
+    add: Annotated[list[WorkInput] | None, Field(max_length=MAX_WORKS, description="Works to add at the end of the wall")] = None,
+    order: Annotated[list[WorkId] | None, Field(max_length=MAX_WORKS, description="The new wall order: every id exactly once, including any in add")] = None,
+    sections: Annotated[list[SectionInput] | None, Field(max_length=MAX_SECTIONS, description="A whole new page design. Replaces every section")] = None,
+) -> dict:
+    """Edit a saved exhibition at once: title, mood, labels, order, page design, or added works. Send only what changes. It cannot take a work down."""
+    if all(x is None for x in (title, mood, labels, add, order, sections)):
+        raise ToolError("Nothing was sent to change. Send at least one of title, mood, labels, add, order or sections.")
+    new_labels, _, bad_labels = tidy(labels or [], [])
+    added, plan, problems = tidy(add or [], sections or [])
+    name = None if title is None else clean(title, 60)
+    refuse(bad_labels + problems + (["the title is blank"] if name == "" else []), "update_exhibition")
+
+    def check(ex: dict) -> list[int]:
+        """Everything that depends on the saved record. Returns the new wall order."""
+        wall = [w["id"] for w in ex["works"]]
+        everyone = wall + list(added)
+        wrong = [f"labels names {i}, which is not on the wall" for i in new_labels if i not in wall]
+        wrong += [f"{i} is already on the wall; use labels to change its text" for i in added if i in wall]
+        if len(everyone) > MAX_WORKS:
+            wrong.append(f"that would make {len(everyone)} works, and the most is {MAX_WORKS}")
+        if order is not None and sorted(order) != sorted(everyone):
+            missing, extra, twice = [i for i in everyone if i not in order], [i for i in order if i not in everyone], store.repeated(order)
+            wrong.append("order must hold every id exactly once" + "".join(f"; {word} {ids}" for word, ids in (("missing", missing), ("not in this exhibition", extra), ("repeated", twice)) if ids)
+                         + (". To take a work down, use remove_work" if missing else ""))
+        refuse(wrong + store.section_problems(plan, everyone), "update_exhibition")
+        if name and (owner := store.title_owner(name, besides=ex["id"])):
+            raise store.title_taken(owner, name)
+        return order or everyone
+
+    check(current(exhibition_id, base_revision))  # find mistakes before any download
+    arrivals = hang(added) if added else []
+    with store.locked():
+        ex = current(exhibition_id, base_revision)
+        wall = check(ex)
+        works = {w["id"]: w | {"label": new_labels.get(w["id"], w["label"])} for w in ex["works"] + arrivals}
+        new = ex | {"title": name or ex["title"], "mood": mood or ex["mood"], "works": [works[i] for i in wall],
+                    "sections": ex["sections"] if sections is None else plan or [store.one_journey(name or ex["title"], wall)]}
+        if new == ex:
+            raise ToolError("The exhibition already looks exactly like that. Nothing was changed. Tell the user.")
+        new["revision"] += 1
+        store.save(new)
+    return receipt(new)
+
+
+@mcp.tool(annotations=TAKE_DOWN)
+def swap_work(
+    exhibition_id: ExhibitionId,
+    base_revision: Revision,
+    remove_id: WorkId,
+    add_id: Annotated[int, Field(ge=1, le=10**9, description="An artwork id from search_art")],
+    label: Annotated[str, Field(min_length=1, max_length=240, description="Wall label for the new work")],
+    reason: Reason,
+    section_texts: Annotated[list[SectionText], Field(max_length=MAX_SECTIONS, description="New words for sections that speak about the old work. Always needed for a face_to_face or spotlight that shows it")] = [],
+) -> dict:
+    """Propose replacing one work with another, in the same place on the wall and the page. Nothing changes until the user approves it on the page."""
+    why = need_reason(reason)
+    labels, _, problems = tidy([WorkInput(id=add_id, label=label)], [])
+    texts = {t.section: {"heading": clean(t.heading, 60), "note": clean(t.note, 200)} for t in section_texts}
+    if twice := store.repeated([t.section for t in section_texts]):
+        problems.append(f"section_texts repeats section {twice}")
+    refuse(problems + [f"the heading for section {n} is blank" for n, t in texts.items() if not t["heading"]], "swap_work")
+
+    def check(ex: dict) -> list[dict]:
+        """Everything that depends on the saved record. Returns the page after the swap."""
+        on_the_wall(ex, remove_id)
+        wall = [w["id"] for w in ex["works"]]
+        if add_id in wall:
+            raise ToolError(f"Work {add_id} is already in this exhibition. Nothing was saved. Choose a different one from search_art.")
+        page = ex["sections"]
+        wrong = [f"there is no section {n}; this page has {len(page)}" for n in texts if n > len(page)]
+        wrong += [f"section {n} ('{s['heading']}') was written about work {remove_id}, so send section_texts with a new heading and note for section {n}"
+                  for n, s in enumerate(page, 1) if s["kind"] in ("face_to_face", "spotlight") and remove_id in s["work_ids"] and n not in texts]
+        refuse(wrong, "swap_work")
+        return [s | texts.get(n, {}) for n, s in enumerate(store.sections_with(ex, remove_id, add_id), 1)]
+
+    check(current(exhibition_id, base_revision))
+    [new] = hang(labels)
+
+    def make(ex: dict) -> dict:
+        return {"action": "swap", "work_id": remove_id, "new": new, "sections": check(ex), "reason": why}
+
+    return propose(exhibition_id, base_revision, make)
+
+
+@mcp.tool(annotations=TAKE_DOWN)
+def remove_work(exhibition_id: ExhibitionId, base_revision: Revision, work_id: WorkId, reason: Reason) -> dict:
+    """Propose taking one work down without a replacement. Nothing changes until the user approves it on the page."""
+    why = need_reason(reason)
+
+    def make(ex: dict) -> dict:
+        on_the_wall(ex, work_id)
+        if len(ex["works"]) <= MIN_WORKS:
+            raise ToolError(f"An exhibition needs at least {MIN_WORKS} works, so this one cannot lose another. Nothing was saved. Use swap_work, or delete_exhibition if the user wants it gone.")
+        return {"action": "remove", "work_id": work_id, "reason": why}
+
+    return propose(exhibition_id, base_revision, make)
+
+
+@mcp.tool(annotations=TAKE_DOWN)
+def delete_exhibition(exhibition_id: ExhibitionId, base_revision: Revision, reason: Reason) -> dict:
+    """Propose deleting a whole exhibition. Nothing changes until the user approves it on the page."""
+    why = need_reason(reason)
+    return propose(exhibition_id, base_revision, lambda ex: {"action": "delete", "reason": why})
+
+
+# ---------- the tool only the page uses ----------
+@mcp.tool(annotations=TAKE_DOWN, app=AppConfig(visibility=["app"]))
+def decide_change(
+    exhibition_id: ExhibitionId,
+    change_id: Annotated[str, Field(max_length=32)],
+    decision: Literal["approve", "reject"],
+    ctx: Context,
+) -> dict:
+    """For the page only: carry out or drop a waiting change. It needs proof that the user clicked."""
+    proof = ((ctx.request_context and ctx.request_context.meta) or {}).get(approval.META)
+    proof = proof if isinstance(proof, dict) else {}
+    seen = str(proof.get("fingerprint"))
+    good = approval.sign(APPROVAL_KEY, exhibition_id, change_id, decision, seen)
+    if not APPROVAL_KEY or not hmac.compare_digest(good.encode(), str(proof.get("signature")).encode()):
+        raise ToolError("Only the user can decide, by clicking on the page. Nothing was changed. Do not try again. Ask the user to decide there.")
+    with store.locked():
+        ex = store.load(exhibition_id)
+        if not ex["change"] or ex["change"]["id"] != change_id or approval.fingerprint(ex) != seen:
+            raise ToolError("This card is out of date: the change was already decided, or the exhibition is different now. Nothing was changed. Look at the exhibition again.")
+        action = ex["change"]["action"]
+        if decision == "approve" and action == "delete":
+            store.delete(ex)
+            return {"status": "deleted", "exhibition_id": ex["id"], "action": action, "copy": f"data/previous/{ex['id']}.json"}
+        new = (store.after(ex) if decision == "approve" else ex | {"change": None}) | {"revision": ex["revision"] + 1}
+        store.save(new)
+    return {"status": "approved" if decision == "approve" else "rejected", "exhibition_id": ex["id"], "action": action, "revision": new["revision"]}
 
 
 if __name__ == "__main__":

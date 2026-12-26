@@ -765,7 +765,7 @@ def shell(first: dict, page_token: str) -> PrefabApp:
     state = {"now": first["now"], "show": first["show"], "stage": first["stage"], "choice": first.get("choice"), "question": first.get("question"), "prompt": "", "desk_tab": "log" if first["now"].get("running") else "curator", "panel": True, "real": False, "focus": "", "step": 0, "zoom": "", "zoom_from": "", "told": "", "busy": False, "lost": False, "stale": False, "read": "", "page_token": page_token}
     follow = SetState("desk_tab", "{{ $result.now.running && !now.running && $result.now.seq > now.seq ? 'log' : desk_tab }}")  # a run that another tab started; a tab that the visitor picks during the run stays
     look = SetInterval(1000, while_="{{ true }}", on_tick=Fetch.get("/ui/now?seen={{ now.version }}&zoom={{ zoom }}", on_success=[follow, *take(), SetState("zoom", "{{ $result.gone && $result.gone == zoom ? '' : zoom }}")], on_error=SetState("lost", True)))
-    shortcuts = {"Escape": SetState("zoom", ""), "[": SetState("panel", "{{ zoom ? panel : !panel }}"),  # beside a painting up close, its own keys count
+    shortcuts = {"Escape": SetState("zoom", ""), "[": SetState("panel", f"{{{{ zoom || !({FILLED}) ? panel : !panel }}}}"),  # beside a painting up close, its own keys count, and an empty museum has no panel yet
                  "0": [SetState("focus", "{{ zoom ? focus : '' }}"), SetState("step", "{{ zoom ? step : step + 1 }}")]}
     with PrefabApp(title="Night Museum", mode="dark", state=state, defs=layouts.DEFS, key_bindings=shortcuts, css=[layouts.CSS], on_mount=look) as app:
         with Div(css_class="nm-studio"):

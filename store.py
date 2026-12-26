@@ -194,6 +194,10 @@ def moved_in_time(ex: dict, new: dict) -> list[str]:
     before, later = {w["id"]: w for w in ex["works"]}, {w["id"]: w for w in new["works"]}
     for n, s in enumerate(ex["sections"], 1):
         if s["kind"] == "timeline" and old in s["work_ids"]:
+            year = later[fresh]["year"]
+            if (before[old]["year"] is None) != (year is None):
+                out.append(f"Section {n} '{s['heading']}' is ordered by date. The new work has " + ("no known year, so it is not on the date line." if year is None else "a known year, so it goes onto the date line."))
+                continue
             after_swap = by_date([fresh if i == old else i for i in s["work_ids"]], later)
             if [fresh if i == old else i for i in by_date(s["work_ids"], before)] != after_swap:
                 out.append(f"Section {n} '{s['heading']}' is ordered by date, so the new work stands in another place there.")

@@ -208,7 +208,7 @@ def test_a_very_small_side_is_not_zero_in_the_chart():
 
 def test_shortcuts_leave_the_page_behind_an_open_painting_alone():
     keys = json.dumps(web.shell({"now": {}, "show": None, "stage": None}, TOKEN).to_json()["keyBindings"])
-    for kept in ("{{ zoom ? panel : !panel }}", "{{ zoom ? focus : '' }}", "{{ zoom ? step : step + 1 }}"):
+    for kept in (f"{{{{ zoom || !({web.FILLED}) ? panel : !panel }}}}", "{{ zoom ? focus : '' }}", "{{ zoom ? step : step + 1 }}"):
         assert kept in keys
 
 
@@ -231,7 +231,7 @@ def test_the_approval_card_says_when_a_chart_comes(world):
     assert ok and "Section 1 'Sizes' gets a size chart, because 2 of its works now have known sizes." in prop["effects"]
 
 
-@pytest.mark.parametrize("year, moves", [(9999, True), (None, True), ("same", False)])
+@pytest.mark.parametrize("year, moves", [(9999, True), ("same", False)])
 def test_the_approval_card_says_when_a_timeline_changes_its_order(world, year, moves):
     ex = make(sections=[{"kind": "timeline", "heading": "Years", "work_ids": [1, 2, 3], "note": ""}])
     first = min(ex["works"], key=lambda w: w["year"])
@@ -249,3 +249,16 @@ def test_every_way_to_open_a_painting_says_where_it_was_opened():
     assert len({tuple(c) for c, _ in where}) == len(doors) and all(c[0] == f"nm-from-{place}" for c, place in where)
     [table] = [t for t in nodes(view, "DataTable") if "nm-cat-table" in t["cssClass"]]
     assert "nm-from-t1" in table["cssClass"] and '"value": "t1"' in json.dumps(table["onRowClick"])
+
+
+@pytest.mark.parametrize("gone, says", [(True, "no known year, so it is not on the date line"), (False, "a known year, so it goes onto the date line")])
+def test_the_approval_card_says_when_a_work_leaves_or_joins_the_date_line(world, gone, says):
+    """The order of the works can stay the same here: a work without a year always comes last."""
+    ex = make(sections=[{"kind": "timeline", "heading": "Years", "work_ids": [1, 2, 3], "note": ""}])
+    last = max(ex["works"], key=lambda w: w["year"])
+    fresh = last | {"id": 7, "year": None if gone else last["year"]}
+    if not gone:
+        last["year"] = None
+    change = {"action": "swap", "work_id": last["id"], "new": fresh, "sections": store.sections_with(ex, last["id"], 7), "reason": "x", "id": "c"}
+    said = [e for e in store.effects(ex | {"change": change}) if "date line" in e]
+    assert said == [f"Section 1 'Years' is ordered by date. The new work has {says}."]

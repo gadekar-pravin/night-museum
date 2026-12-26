@@ -33,7 +33,7 @@ function arrive() {  // or the visitor took over
 
 function go(step) {
   const beat = all('.nm-beat')[step];
-  if (!beat) return;
+  if (!beat) return arrive();
   const first = beat.firstElementChild.getBoundingClientRect(), last = beat.lastElementChild.getBoundingClientRect();
   const { beside, covers } = room();
   const centred = (first.top + last.bottom) / 2 - (beside ? innerHeight * 0.55 : middle(covers));
@@ -44,13 +44,14 @@ function go(step) {
 }
 
 addEventListener('scroll', ask, { passive: true });
-addEventListener('scrollend', arrive);
+addEventListener('scrollend', () => { if (heading !== Infinity) arrive(); });  // the end of an earlier scroll must not cancel a newer press
 addEventListener('resize', ask);
 for (const kind of ['wheel', 'touchmove']) addEventListener(kind, arrive, { passive: true });
 addEventListener('keydown', (e) => { if (['PageDown', 'PageUp', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) arrive(); });
 function pressed() {
   clearTimeout(soon);
-  heading = -1;
+  clearTimeout(late);
+  heading = Infinity;  // follow waits until go sets the step
   soon = setTimeout(() => go(shown()), 60);  // after Prefab has changed the step
 }
 addEventListener('click', (e) => { if (e.isTrusted && e.target.closest?.('.nm-play button')) pressed(); });

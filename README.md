@@ -75,7 +75,7 @@ The web UI — the studio shell (`studio.py`), the dynamically composed exhibiti
 uv run pytest
 ```
 
-522 tests, without an LLM or the internet. They cover the tool contracts, permissions, approval, damaged files, simultaneous edits, and the Prefab UI. Output: [logs/final/tests.txt](logs/final/tests.txt).
+523 tests, without an LLM or the internet. They cover the tool contracts, permissions, approval, damaged files, simultaneous edits, and the Prefab UI. Output: [logs/final/tests.txt](logs/final/tests.txt).
 
 ## Files
 

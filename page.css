@@ -339,7 +339,7 @@ html:has(.nm-zoom) { overflow: hidden; }
 .nm-how .nm-art img { display: block; width: 100%; height: auto; border-radius: 0; box-shadow: 0 .3em 1em #000b; }
 .nm-s5 .nm-art:not(.nm-storm) { opacity: 1; visibility: visible; --x: 84.5%; --y: calc(34% + var(--n) * 5.4%); --w: 4.4%; transition-delay: calc(1.2s + var(--n) * 90ms); }
 .nm-s5 :is(.nm-found-2, .nm-found-4, .nm-found-6, .nm-found-8, .nm-found-10) { --x: 91.5% !important; }
-.nm-s6 .nm-art:not(.nm-storm) { opacity: 1; visibility: visible; --w: 7%; }
+.nm-s6 .nm-art:where(:not(.nm-storm)) { opacity: 1; visibility: visible; --w: 7%; }
 .nm-s6 :is(.nm-found-1, .nm-found-2, .nm-found-3, .nm-found-4, .nm-found-5) { --y: 28%; } .nm-s6 :is(.nm-found-6, .nm-found-7, .nm-found-8, .nm-found-9, .nm-found-10) { --y: 53%; }
 .nm-s6 :is(.nm-found-1, .nm-found-6) { --x: 5.5%; } .nm-s6 :is(.nm-found-2, .nm-found-7) { --x: 13.5%; } .nm-s6 :is(.nm-found-3, .nm-found-8) { --x: 21.5%; } .nm-s6 :is(.nm-found-4, .nm-found-9) { --x: 29.5%; } .nm-s6 .nm-found-5 { --x: 41%; --y: 28%; --w: 12%; } .nm-s6 .nm-found-10 { --x: 41%; --y: 42%; --w: 12%; }
 .nm-s6 .nm-found-2 { --w: 6.2%; } .nm-s6 :is(.nm-found-6, .nm-found-7) { --w: 5.6%; }
@@ -629,12 +629,12 @@ html:has(.nm-zoom) { overflow: hidden; }
   .nm-approval { padding: 1.5rem 1.2rem 1.6rem; }
   .nm-rehearsal { gap: 0 1.1rem; }
 }
-@media (prefers-reduced-motion: reduce) { .nm-exhibition, .nm-hall, .nm-desk, .nm-strip, .nm-print, .nm-blank, .nm-question, .nm-mini, .nm-node, .nm-net *, .nm-scene *, .nm-plugs *, .nm-plan *, .nm-cam::before, .nm-shade, .nm-beat > *, .nm-slip::after, .nm-working::after, .nm-awake::after { transition: none; animation: none !important; } .nm-working::after { width: 100%; background: var(--lamp); } }
+@media (prefers-reduced-motion: reduce) { .nm-exhibition, .nm-hall, .nm-desk, .nm-strip, .nm-print, .nm-blank, .nm-question, .nm-mini, .nm-node, .nm-net *, .nm-scene *, .nm-plugs *, .nm-plan *, .nm-cam::before, .nm-shade, .nm-beat > *, .nm-slip::after, .nm-working::after, .nm-awake::after { transition: none !important; animation: none !important; } .nm-working::after { width: 100%; background: var(--lamp); } }
 
 
 /* Prefab component theming: keep the Night Museum gallery look across Card, Tabs, DataTable, Table, Alert, Badge, Progress, Dialog, Kbd */
 .nm-placard-rule { margin: .85rem 0 0; background: #94744366; }
-.nm-placard .nm-label { border-top: 0; padding-top: .75rem; margin-top: 0; }
+.nm-placard:has(.nm-placard-rule) .nm-label { border-top: 0; padding-top: .75rem; margin-top: 0; }
 .nm-ai-badge { margin-top: .75rem; font-size: .74rem; letter-spacing: .01em; border-color: #94744388; color: var(--faded); background: transparent; }
 .nm-band .nm-ai-badge { margin: .65rem 1.2rem 0; border-color: color-mix(in srgb, var(--soft) 45%, transparent); color: var(--soft); }
 .nm-work-card { background: transparent; border: 0; box-shadow: none; padding: 0; overflow: visible; border-radius: 0; }

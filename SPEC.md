@@ -45,7 +45,7 @@ flowchart LR
 
 - The MCP server owns every rule. The agent and the page can only ask.
 - The Gemini key stays in `studio.py`. The MCP server is started without it.
-- Files: `museum_server.py` (tools), `museum_api.py` (museum search and pictures), `store.py` (files and validation), `layouts.py` and `page.css` (Prefab sections and their look), `studio.py` (web page), `agent.py` (loop), `approval.py` (signing one decision), `room.html` (3D), `hang.js` (where each work hangs), `zoom.html` and `zoom.js` (one painting up close) and `fonts/` (Cormorant Garamond and Instrument Sans, open licence, served locally).
+- Files: `museum_server.py` (tools), `museum_api.py` (museum search and pictures), `store.py` (files and validation), `layouts.py` and `page.css` (Prefab sections and their look), `studio.py` (web page), `agent.py` (loop), `approval.py` (signing one decision), `room.html` (3D), `hang.js` (where each work hangs), `zoom.html` and `zoom.js` (one painting up close), `how.py` (the "How it works" page), `pictures/` (its drawings, made with Gemini Nano Banana, and one open-licence painting) and `fonts/` (Cormorant Garamond and Instrument Sans, open licence, served locally).
 - Python 3.12+ with `uv`, on macOS, Linux and Windows (file locks use `filelock`, not a Unix-only module); `fastmcp[apps]` 4.2, `prefab-ui` pinned to 0.22.0, `three` 0.170 from npm and served locally. No CDN is needed at run time.
 
 ## 3. Tools
@@ -157,6 +157,7 @@ Everything except the 3D canvas is Prefab. *Proven:* a Prefab page can poll a li
 - The colours of the whole page follow the mood of the exhibition on the wall.
 - Large paintings hang in a slim gilt frame with a cream mat, drawn outside the picture so that nothing is covered. Small ones stay plain. Labels look like old museum cards, and each hangs right beside or below its painting.
 - **Up close:** a click on a large painting opens it in the whole window. A click, the wheel, two fingers, the buttons or the keys go closer; a drag or the arrow keys look around; Escape, Close or a click beside the painting ends it. The saved picture shows at once, and a sharper one (up to 3,400 pixels instead of about 900) follows from the museum server through `museum://large/{artwork_id}`. It is kept in memory only. The page behind is out of reach until the view closes, so the working sign, Stop and messages are shown there too. The view closes by itself when its painting is taken down, for example in another tab.
+- **How it works** (`/how`, linked beside the museum's name): one request step by step as a diagram that lights up, what MCP adds to native tool calling, how Prefab turns a plan into a page, and what is real or AI. It also explains progressive tool disclosure and says that this version does not use it. It asks nothing of the server. The diagram moves only after Play. During a run the link opens a new tab, so that a question from the curator stays in sight.
 - On narrow screens the columns stack.
 
 **Text safety.** Prefab runs anything inside `{{ }}` when text is placed directly in a component or in chart data, and that can expose page values (*proven*). So:
@@ -279,6 +280,7 @@ Validation errors from FastMCP name the wrong field (*proven*) but do not sugges
 10. Found paintings appear only during a run, without repeats, and a slow, failed or invented picture changes nothing. Status, Stop and messages are never inside the part that can be hidden. Text colours have a contrast of at least 4.5 to 1 in every mood.
 11. Only open-licence paintings on the wall are enlarged, only from the museum's own server, and a slow or failed large picture holds up nothing. Up close, the painting never leaves the window and the spot under the pointer stays in place.
 12. A run waits for the pick, uses it, and goes on without one. Old, repeated, invented or unsigned clicks change nothing. Only one question per run, and no call written before the answer is carried out.
+13. The "How it works" page names exactly the tools that the server lists, uses real section kinds and moods, keeps its colours, and is linked both ways.
 
 **Agent tests with a scripted fake model:** step limit, repeated call, unknown tool, attempt to approve, rate limit, cancel, and no key in any log.
 

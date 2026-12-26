@@ -36,6 +36,7 @@ from starlette.routing import Route
 
 import agent
 import approval
+import how
 import layouts
 from layouts import send, take
 
@@ -539,6 +540,13 @@ def notices(up_close: bool = False) -> None:
                 Link("Show it", href="#decision", target="_self")
 
 
+def how_it_works() -> None:
+    with If("now.running"):  # the curator may ask something: keep this tab, with its question and Stop
+        Link("How it works", href="/how", target="_blank", css_class="nm-how-link")
+    with Else():
+        Link("How it works", href="/how", target="_self", css_class="nm-how-link")
+
+
 def desk() -> None:
     """The left side: the request, what the curator is doing, and the saved exhibitions."""
     with Div(css_class="nm-desk"):
@@ -546,6 +554,7 @@ def desk() -> None:
             H1("Night Museum")
             with If("now.visitor"):
                 Small("Visitor: read-only")
+            how_it_works()
             Button("Hide", size="sm", variant="ghost", css_class="nm-fold", aria_label="Hide this panel", on_click=SetState("panel", False))
         with If("!now.running && show"):
             request_form()
@@ -595,6 +604,7 @@ def strip() -> None:
             Small("Visitor: read-only")
         with If(FILLED):
             Button("Show the curator", size="sm", variant="outline", on_click=SetState("panel", True))
+        how_it_works()
         elsewhere()
         with If("now.answer"):
             Text("{{ now.answer }}", css_class="nm-short")
@@ -763,10 +773,16 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
     async def choose(body):
         studio.choose(body.get("choice_id"), body.get("pick"))
 
-    async def home(request):
-        html = shell(studio.snapshot(), token).html(renderer_mode="bundled")
+    def page(app: PrefabApp) -> HTMLResponse:
+        html = app.html(renderer_mode="bundled")
         policy = "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; frame-ancestors 'none'; form-action 'self'"
         return HTMLResponse(html, headers={"Cache-Control": "no-store", "Content-Security-Policy": policy})
+
+    async def home(request):
+        return page(shell(studio.snapshot(), token))
+
+    async def how_page(request):
+        return page(how.build())
 
     async def now(request):
         seen = request.query_params.get("seen", "")
@@ -805,6 +821,10 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
         code, picture = await studio.enlarge(int(i)) if re.fullmatch(r"[0-9]{1,10}", i) else (404, None)
         return Response(picture, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"}) if picture else Response(status_code=code, headers={"Cache-Control": "no-store"})
 
+    async def drawing(request):
+        path = HERE / "pictures" / f"{request.path_params['name']}.jpg"
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"}) if re.fullmatch(r"[a-z-]{1,40}", request.path_params["name"]) and path.is_file() else PlainTextResponse("Not found", status_code=404)
+
     async def font(request):
         path = HERE / "fonts" / f"{request.path_params['name']}.woff2"
         return FileResponse(path, media_type="font/woff2", headers={"Cache-Control": "max-age=86400"}) if re.fullmatch(r"[a-z-]{1,40}", request.path_params["name"]) and path.is_file() else PlainTextResponse("Not found", status_code=404)
@@ -816,7 +836,7 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
         await studio.shut()
 
     return Starlette(
-        routes=[Route("/", home), Route("/ui/now", now), Route("/img/{id}.jpg", image), Route("/found/{id}.jpg", considered), Route("/large/{id}.jpg", large), Route("/fonts/{name}.woff2", font),
+        routes=[Route("/", home), Route("/how", how_page), Route("/ui/now", now), Route("/img/{id}.jpg", image), Route("/found/{id}.jpg", considered), Route("/large/{id}.jpg", large), Route("/fonts/{name}.woff2", font), Route("/pictures/{name}.jpg", drawing),
                 Route("/ui/room", room), Route("/room", own("room.html", "text/html")), Route("/hang.js", own("hang.js", "text/javascript")), Route("/zoom", own("zoom.html", "text/html")), Route("/zoom.js", own("zoom.js", "text/javascript")), Route("/three.js", library),
                 *(Route(f"/ui/{name}", guarded(f), methods=["POST"]) for name, f in (("ask", ask), ("stop", stop), ("open", open_one), ("decide", decide), ("choose", choose)))],
         middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])], lifespan=lifespan)

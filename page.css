@@ -319,7 +319,7 @@ html:has(.nm-zoom) { overflow: hidden; }
 .nm-steps h3 { margin: .6rem 0 0; }
 .nm-steps small { color: var(--soft); font-size: .88rem; }
 .nm-bar { display: flex; gap: 3px; height: 2.2rem; margin: .35rem 0 .3rem; }
-.nm-slab.nm-look { background: #a9bcff; } .nm-slab.nm-make { background: var(--gilt); } .nm-slab.nm-edit { background: #e08a63; }
+.nm-slab.nm-make { background: var(--gilt); } .nm-slab.nm-edit { background: #e08a63; }
 .nm-slab.nm-gone { border: 1px dashed #ffffff3d; }
 .nm-gives { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 1.4rem 2rem; margin-top: 1.8rem; }
 .nm-gives > span { border-top: 2px solid var(--gilt); padding-top: .7rem; }

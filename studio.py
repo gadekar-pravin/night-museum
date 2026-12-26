@@ -349,6 +349,8 @@ class Studio:
             if not e["ok"] and picks(e["args"]):
                 self.light(set())  # these were refused, so they are not chosen after all
             self.status = "Thinking about the result"
+        elif e["event"] == "tools":  # right after the read that brought them
+            self.events[-1]["result"] += f". The curator now also has {', '.join(e['added'])}"
         elif e["event"] == "model":
             if chosen := set().union(*(picks(c["args"]) for c in e["calls"])):
                 self.light(chosen)

@@ -22,11 +22,11 @@ def tools():
 def test_it_names_exactly_the_tools_that_exist():
     every, curators = {t.name for t in tools()}, {t.name for t in tools() if not agent.page_only(t)}
     assert set(how.TOOLS) == every and {t for s in how.STEPS for t in s[4].split(", ") if t} <= every
-    assert {t for _, _, s in how.STAGES for t in s} == curators and len(curators) == 10 and "all ten tools" in how.GRADUAL
+    later = {t.name for t in tools() if agent.comes_after(t)}
+    assert set(how.LATER) == later and set(how.START) == curators - later and (len(how.START), len(how.LATER)) == (6, 4)  # the text says six, four and ten
 
 
 def test_its_facts_match_the_app():
-    assert round(sum(sum(s.values()) for _, _, s in how.STAGES), -2) == 2800 and "about 2,800" in how.GRADUAL
     for mood, sections in how.PLANS.values():
         assert mood in server.store.Mood.__args__ and {k for k, _ in sections} <= set(layouts.BUILD)
 

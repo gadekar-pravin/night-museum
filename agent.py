@@ -61,7 +61,7 @@ Working
 - If there are only a few good works, build a smaller exhibition and say so.
 - An exhibition has 2 to 8 works. If the request asks for more or fewer, do not guess: say the limit and offer the nearest size.
 - "On screen now" at the end of a request is what the user is looking at. "The second painting" means the second work in that wall order.
-- Read an exhibition before changing it, and change only what was asked.
+- You start with the tools for finding and making. To change a saved exhibition, take a work down or delete it, read it with get_exhibition first: that gives you the tools for it. Change only what was asked.
 - Taking a work down or deleting an exhibition needs the user's approval. Propose it once, say what is waiting and why, and stop. Never say it is done.
 - If the request asks for something no tool can do, do the rest and say what you could not do.
 - You cannot undo a deletion. If the user wants a deleted exhibition back, say so, name the copy, and offer to make a new one. Never present another exhibition as the one they asked for.
@@ -84,6 +84,11 @@ def page_only(tool) -> bool:
 def asks(tool) -> bool:
     """Tools that put a question to the user. The next step depends on the answer."""
     return bool((tool.meta or {}).get("asks_user"))
+
+
+def comes_after(tool) -> str:
+    """The tool that must have worked first in this run, or an empty text. The server marks such tools."""
+    return (tool.meta or {}).get("comes_after") or ""
 
 
 class RunLog:
@@ -224,8 +229,8 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str, s
     found = await client.list_tools()  # discovery: no tool is written in this file
     tools = {t.name: t for t in found if not page_only(t)}
     for_page = {t.name for t in found} - set(tools)
-    declared = [to_gemini(t) for t in tools.values()]
-    log.add("prompt", text=prompt, model=model.name, context=context, system=SYSTEM, tools=list(tools))
+    offered = {n for n, t in tools.items() if comes_after(t) not in tools}  # progressive disclosure: the rest is offered when it can be of use
+    log.add("prompt", text=prompt, model=model.name, context=context, system=SYSTEM, tools=sorted(offered, key=list(tools).index))
     contents = [types.Content(role="user", parts=[types.Part(text=f"{prompt}\n\n[On screen now: {context}]")])]
     failed: set[str] = set()
     asked = False  # whether the user was asked something in this run
@@ -233,8 +238,9 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str, s
     deadline = asyncio.get_running_loop().time() + RUN_SECONDS
 
     for step in range(1, MAX_STEPS + 1):
+        given = frozenset(offered)  # what this reply may use: a change written together with the read has not seen its result
         async with asyncio.timeout_at(deadline):  # covers thinking only; a tool call always finishes
-            reply = await unless(stop, model.ask(contents, declared, log))
+            reply = await unless(stop, model.ask(contents, [to_gemini(t) for n, t in tools.items() if n in given], log))
         candidate = reply.candidates[0] if reply.candidates else None
         parts = (candidate.content.parts if candidate and candidate.content else None) or []
         calls = [p.function_call for p in parts if p.function_call]
@@ -245,7 +251,7 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str, s
         blocked = getattr(getattr(reply.prompt_feedback, "block_reason", None), "name", None) or (ended if ended in BLOCKED else None)
         whole = ended in (None, "STOP", "FINISH_REASON_UNSPECIFIED")
         log.add("model", ended=blocked or ended, thoughts=thoughts, text=text, calls=[{"tool": c.name, "args": dict(c.args or {})} for c in calls],
-                tokens=usage.total_token_count if usage else None)
+                tokens=usage.total_token_count if usage else None, tools=len(given))
         if blocked:
             raise Unfinished("Gemini declined this request. Anything already saved is safe. Try different words.")
         if not calls or not whole:
@@ -271,7 +277,9 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str, s
             if name in for_page:
                 ok, result = False, "Only the user can decide this, by clicking on the page. Do not try again. Ask the user to decide there."
             elif name not in tools:
-                ok, result = False, f"There is no tool called {name}. Use one of: {', '.join(tools)}."
+                ok, result = False, f"There is no tool called {name}. Use one of: {', '.join(n for n in tools if n in given)}."
+            elif name not in given:
+                ok, result, repeatable = False, f"You did not have {name} yet. Call {comes_after(tools[name])} for the exhibition and read the result first. Then you can use it.", True
             elif question and call is not question:
                 ok, result, repeatable = False, "Not done, because you also asked the user something in this step. Read the answer first, then make the call that fits it.", True
             elif asks(tools[name]) and asked:
@@ -290,6 +298,9 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str, s
             if not ok and not repeatable:
                 failed.add(key)
             log.add("tool", tool=name, args=args, ok=ok, result=result)
+            if ok and (new := [n for n, t in tools.items() if comes_after(t) == name and n not in offered]):
+                offered.update(new)
+                log.add("tools", added=new, because=name)
             part = types.Part.from_function_response(name=name, response={"result" if ok else "error": result})
             part.function_response.id = call.id  # say which call this answers
             answers.append(part)

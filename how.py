@@ -38,14 +38,12 @@ COMPARE = [
 ]
 MCP_PRICE = "For one small app, native tools alone would be simpler. MCP pays off when tools are shared or need firm rules."
 
-GRADUAL = "This is progressive tool disclosure: the model sees a few tools first and gets more only when needed. We do not do this yet. Today, the curator receives all ten tools at every step, costing about 2,800 tokens each time."
-STAGES = [  # measured with Gemini's own count on 26 December 2026
-    ("First: look around", "look", {"search_art": 125, "list_exhibitions": 31, "get_exhibition": 82}),
-    ("Then: make an exhibition", "make", {"ask_user": 255, "create_exhibition": 555, "show_exhibition": 99}),
-    ("Only when needed: edit or remove", "edit", {"update_exhibition": 860, "swap_work": 418, "remove_work": 193, "delete_exhibition": 158}),
-]
-GRADUAL_GIVES = ["Fewer tokens per step, so runs cost less.", "Fewer wrong choices, because only relevant tools are available.", "Room for many more tools."]
-GRADUAL_PRICE = "With ten tools, the gain is small. With dozens, it matters. Our own approval step uses the same idea: the curator never sees the tool that carries out your decision."
+GRADUAL = "This is called progressive tool disclosure. The curator starts with the six tools needed to create an exhibition. It receives the four tools for changes only after reading a saved exhibition."
+START = {"search_art": 125, "list_exhibitions": 31, "get_exhibition": 111, "show_exhibition": 99, "ask_user": 255, "create_exhibition": 555}  # tokens, by Gemini's own count on 26 December 2026
+LATER = {"update_exhibition": 860, "swap_work": 418, "remove_work": 193, "delete_exhibition": 158}
+GRADUAL_HOW = "The museum server marks the four tools, and the curator's program holds them back. In the tool log, you can see when they arrive."
+GRADUAL_GIVES = ["Fewer tokens per step. For the theme Winter, our tests used about one sixth fewer tokens (two runs each way).", "Fewer chances for a wrong choice, because the curator sees only the tools it can use.", "Room for many more tools."]
+GRADUAL_PRICE = "With ten tools, the benefit is small. With dozens, it matters. One tool always stays hidden: the curator never sees the one that applies your decision."
 
 PREFAB = "Prefab describes web pages in Python. The curator sends a short plan, and a tool turns it into a finished page. Pick a theme to see how the plan changes the page."
 PLANS = {  # made-up plans with the real section kinds and wall colours
@@ -167,25 +165,19 @@ def compare() -> None:
 
 
 def gradual() -> None:
-    def bar(stages: list, faint: bool = False) -> None:
-        with Div(css_class="nm-bar"):
-            for _, key, tools in stages:
-                for name, tokens in tools.items():
-                    Div(css_class=f"nm-slab nm-{key}", style={"flex": f"{tokens} 0 0"})
-            if rest := sum(sum(t.values()) for _, _, t in STAGES) - sum(sum(t.values()) for _, _, t in stages):
-                Div(css_class="nm-slab nm-gone", style={"flex": f"{rest} 0 0"})
-    with Div(css_class="nm-steps"):
-        H3("Today")
+    def bar(name: str, later: str, note: str) -> None:
         with Div():
-            Text("All ten tools at every step")
-            bar(STAGES)
-            Small("about 2,800 tokens")
-        H3("Step by step")
-        for name, key, tools in STAGES:
-            with Div():
-                Text(name)
-                bar([(name, key, tools)])
-                Small(f"about {round(sum(tools.values()), -1):,} tokens: {', '.join(tools)}")
+            Text(name)
+            with Div(css_class="nm-bar"):
+                for tools, look in ((START, "nm-make"), (LATER, later)):
+                    for tokens in tools.values():
+                        Div(css_class=f"nm-slab {look}", style={"flex": f"{tokens} 0 0"})
+            Small(note)
+    few, every = (f"about {round(sum(t.values()), -2):,} tokens" for t in (START, START | LATER))
+    with Div(css_class="nm-steps"):
+        bar("Without it: all ten tools at every step", "nm-make", every)
+        bar("At the start", "nm-gone", f"{few}: {', '.join(START)}")
+        bar("After the curator reads a saved exhibition", "nm-edit", f"{every}: also {', '.join(LATER)}")
 
 
 def gives(texts: list[str]) -> None:
@@ -272,6 +264,7 @@ def build() -> PrefabApp:
                 Text(MCP_PRICE, css_class="nm-aside")
             with part("Showing tools step by step", GRADUAL):
                 gradual()
+                Text(GRADUAL_HOW, css_class="nm-aside")
                 gives(GRADUAL_GIVES)
                 Text(GRADUAL_PRICE, css_class="nm-aside")
             with part("The curator designs the page with Prefab", PREFAB):

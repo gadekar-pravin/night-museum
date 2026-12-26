@@ -30,6 +30,7 @@ from store import MAX_SECTIONS, MAX_WORKS, MIN_WORKS, Kind, Mood, clean
 READ = ToolAnnotations(read_only_hint=True, destructive_hint=False)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False)
 TAKE_DOWN = ToolAnnotations(read_only_hint=False, destructive_hint=True)
+LATER = {"comes_after": "get_exhibition"}  # tells an agent loop to offer the tool only after that read, which saves tokens and wrong picks
 SCOPES = set(os.environ.get("MUSEUM_SCOPES", "").split())  # anything but exactly CURATOR reads only
 CURATOR = {"museum:read", "museum:write"}
 APPROVAL_KEY = os.environ.get("MUSEUM_APPROVAL_KEY", "")
@@ -289,7 +290,7 @@ def list_exhibitions() -> Listing:
 
 @mcp.tool(annotations=READ)
 def get_exhibition(exhibition_id: ExhibitionId) -> Saved:
-    """Read one saved exhibition in full, with its revision and any change that is waiting for the user."""
+    """Read one saved exhibition in full, with its revision and any change that is waiting for the user. Always the first step of a change: update_exhibition, swap_work, remove_work and delete_exhibition come after it."""
     ex = store.load(exhibition_id)
     return Saved(**ex, waiting=card(ex) if ex["change"] else None)
 
@@ -345,7 +346,7 @@ def create_exhibition(
     return receipt(ex)
 
 
-@mcp.tool(annotations=WRITE)
+@mcp.tool(annotations=WRITE, meta=LATER)
 def update_exhibition(
     exhibition_id: ExhibitionId,
     base_revision: Revision,
@@ -396,7 +397,7 @@ def update_exhibition(
     return receipt(new)
 
 
-@mcp.tool(annotations=TAKE_DOWN)
+@mcp.tool(annotations=TAKE_DOWN, meta=LATER)
 def swap_work(
     exhibition_id: ExhibitionId,
     base_revision: Revision,
@@ -436,7 +437,7 @@ def swap_work(
     return propose(exhibition_id, base_revision, make)
 
 
-@mcp.tool(annotations=TAKE_DOWN)
+@mcp.tool(annotations=TAKE_DOWN, meta=LATER)
 def remove_work(exhibition_id: ExhibitionId, base_revision: Revision, work_id: WorkId, reason: Reason) -> Proposal:
     """Propose taking one work down without a replacement. Nothing changes until the user approves it on the page."""
     why = need_reason(reason)
@@ -450,7 +451,7 @@ def remove_work(exhibition_id: ExhibitionId, base_revision: Revision, work_id: W
     return propose(exhibition_id, base_revision, make)
 
 
-@mcp.tool(annotations=TAKE_DOWN)
+@mcp.tool(annotations=TAKE_DOWN, meta=LATER)
 def delete_exhibition(exhibition_id: ExhibitionId, base_revision: Revision, reason: Reason) -> Proposal:
     """Propose deleting a whole exhibition. Nothing changes until the user approves it on the page."""
     why = need_reason(reason)

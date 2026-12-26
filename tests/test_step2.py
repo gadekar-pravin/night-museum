@@ -446,10 +446,10 @@ def test_the_agent_can_propose_but_never_decide(tmp_path, ex, monkeypatch):
     sent, real = [], Client.call_tool
     monkeypatch.setattr(Client, "call_tool", lambda self, name, *a, **k: (sent.append(name), real(self, name, *a, **k))[1])
     swap = {"exhibition_id": ex["id"], "base_revision": 1} | STAGE["swap_work"]
-    m = Script(says(None, ("swap_work", swap)), says(None, ("decide_change", {"exhibition_id": ex["id"], "change_id": "0" * 32, "decision": "approve"})), says("It is waiting for you."))
+    m = Script(says(None, ("get_exhibition", {"exhibition_id": ex["id"]})), says(None, ("swap_work", swap)), says(None, ("decide_change", {"exhibition_id": ex["id"], "change_id": "0" * 32, "decision": "approve"})), says("It is waiting for you."))
     _, log = run(m, tmp_path)
     tools = [e for e in log.events if e["event"] == "tool"]
-    assert tools[0]["ok"] and "Only the user can decide" in tools[1]["result"] and ids(ex) == [1, 2, 3]
+    assert tools[1]["ok"] and "Only the user can decide" in tools[2]["result"] and ids(ex) == [1, 2, 3]
     assert "decide_change" not in sent + m.tools and "decide_change" not in log.events[0]["tools"]
 
 

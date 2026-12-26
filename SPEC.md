@@ -50,7 +50,7 @@ flowchart LR
 
 ## 3. Tools
 
-The agent sees ten tools. An eleventh is hidden from it. R = read-only hint, D = destructive hint.
+The server lists eleven tools. The agent can use ten; the eleventh is hidden from it. It starts with six and gets the other four, marked *later* below, once `get_exhibition` has worked in the same run. R = read-only hint, D = destructive hint.
 
 | Tool | Hints | Behaviour |
 |---|---|---|
@@ -59,10 +59,10 @@ The agent sees ten tools. An eleventh is hidden from it. R = read-only hint, D =
 | `get_exhibition(exhibition_id)` | R | The full record, including any change waiting for approval |
 | `ask_user(question, options)` | R | Returns a Prefab page with a question and 2 to 4 paintings that a recent search found, each with what picking it would do. Titles and dates come from the museum, not from the agent. Saves nothing. A visitor is not asked, because the pick could not be used |
 | `create_exhibition(title, mood, works, sections)` | write | Saves a new file. Never overwrites |
-| `update_exhibition(exhibition_id, base_revision, title?, mood?, labels?, add?, order?, sections?)` | write | Changes only the fields sent. Cannot take a work down |
-| `swap_work(exhibition_id, base_revision, remove_id, add_id, label, reason, section_texts?)` | D | Stages a swap for approval |
-| `remove_work(exhibition_id, base_revision, work_id, reason)` | D | Stages a removal. Refused if fewer than 2 works would remain |
-| `delete_exhibition(exhibition_id, base_revision, reason)` | D | Stages deletion of the exhibition |
+| `update_exhibition(exhibition_id, base_revision, title?, mood?, labels?, add?, order?, sections?)` | write, later | Changes only the fields sent. Cannot take a work down |
+| `swap_work(exhibition_id, base_revision, remove_id, add_id, label, reason, section_texts?)` | D, later | Stages a swap for approval |
+| `remove_work(exhibition_id, base_revision, work_id, reason)` | D, later | Stages a removal. Refused if fewer than 2 works would remain |
+| `delete_exhibition(exhibition_id, base_revision, reason)` | D, later | Stages deletion of the exhibition |
 | `show_exhibition(exhibition_id)` | R | Returns the Prefab page for this exhibition |
 | `decide_change(exhibition_id, change_id, decision)` | D, page only | Applies or rejects a staged change. Refused without a valid signature |
 
@@ -157,7 +157,7 @@ Everything except the 3D canvas is Prefab. *Proven:* a Prefab page can poll a li
 - The colours of the whole page follow the mood of the exhibition on the wall.
 - Large paintings hang in a slim gilt frame with a cream mat, drawn outside the picture so that nothing is covered. Small ones stay plain. Labels look like old museum cards, and each hangs right beside or below its painting.
 - **Up close:** a click on a large painting opens it in the whole window. A click, the wheel, two fingers, the buttons or the keys go closer; a drag or the arrow keys look around; Escape, Close or a click beside the painting ends it. The saved picture shows at once, and a sharper one (up to 3,400 pixels instead of about 900) follows from the museum server through `museum://large/{artwork_id}`. It is kept in memory only. The page behind is out of reach until the view closes, so the working sign, Stop and messages are shown there too. The view closes by itself when its painting is taken down, for example in another tab.
-- **How it works** (`/how`, linked beside the museum's name): one request step by step as a diagram that lights up, what MCP adds to native tool calling, how Prefab turns a plan into a page, and what is real or AI. It also explains progressive tool disclosure and says that this version does not use it. It asks nothing of the server. The diagram moves only after Play. During a run the link opens a new tab, so that a question from the curator stays in sight.
+- **How it works** (`/how`, linked beside the museum's name): one request step by step as a diagram that lights up, what MCP adds to native tool calling, how Prefab turns a plan into a page, and what is real or AI. It also explains progressive tool disclosure with the measured cost of the tools. It asks nothing of the server. The diagram moves only after Play. During a run the link opens a new tab, so that a question from the curator stays in sight.
 - On narrow screens the columns stack.
 
 **Text safety.** Prefab runs anything inside `{{ }}` when text is placed directly in a component or in chart data, and that can expose page values (*proven*). So:
@@ -194,10 +194,11 @@ The agent sends up to 5 sections. Each has `kind`, `heading`, `work_ids` and `no
 
 ## 6. The agent
 
-- The lesson's loop with native function calling. Tools come from `list_tools()`; none are written into the prompt.
-- Default model `gemini-3.8-flash`, the one verified in Session 3. `GEMINI_MODEL` can change it.
+- The lesson's loop with native function calling. Tools and their inputs come from `list_tools()`. The system rules name only a few of them, to say when to use them.
+- **Progressive tool disclosure:** the server marks the four change tools with `comes_after: get_exhibition`. The loop offers them only after that read has worked in this run, and names them in the log. A call before that, or in the same reply as the read, is refused with this advice, and the same call works afterwards. Reading any exhibition is enough for the loop; reading the right one is a system rule, and the server refuses an outdated revision. The server still lists every tool, so other MCP apps are not affected. The loop holds them back, not the server, because the page and the curator share one server session: the page's own reads would release the tools. Until then, the tool texts cost 1,176 tokens per model call instead of 2,805.
+- Default model `gemini-3.8-flash`, the one verified in Session 3. `GEMINI_MODEL` can change it. Compared live on 26 December 2026 with `gemini-4-helium`, five requests twice each: both did all ten correctly. Helium used 42 percent more tokens for a new exhibition and about the same for changes, so Flash stays.
 - Limits: 14 steps (with 5 left, the model is told to stop searching and finish), 60 seconds per model call, 6 minutes per run (no new model or tool call starts after that), 90 seconds of downloads per tool call, one run at a time, 500 characters per prompt.
-- A busy or rate-limited model is retried with a visible wait. An identical failing call is stopped the second time.
+- A busy or rate-limited model is retried with a visible wait. An identical failing call is stopped the second time, except a call that was only too early.
 - The model receives short results: no image data and no page JSON.
 - Museum text arrives in a field marked as museum data, and the system rules say it is never an instruction. This lowers the risk of a trick but cannot remove it. The firm protection is that nothing can be taken down without your click.
 - System rules: a bare theme means a new exhibition, with one question about which painting opens it; a request with its own direction gets no question; for a feeling, search for scenes that carry it; read before changing; base labels only on the museum's text; if the theme finds nothing, try at most three other words and then say so; follow the advice in errors; never claim that a waiting change is done.
@@ -280,7 +281,8 @@ Validation errors from FastMCP name the wrong field (*proven*) but do not sugges
 10. Found paintings appear only during a run, without repeats, and a slow, failed or invented picture changes nothing. Status, Stop and messages are never inside the part that can be hidden. Text colours have a contrast of at least 4.5 to 1 in every mood.
 11. Only open-licence paintings on the wall are enlarged, only from the museum's own server, and a slow or failed large picture holds up nothing. Up close, the painting never leaves the window and the spot under the pointer stays in place.
 12. A run waits for the pick, uses it, and goes on without one. Old, repeated, invented or unsigned clicks change nothing. Only one question per run, and no call written before the answer is carried out.
-13. The "How it works" page names exactly the tools that the server lists, uses real section kinds and moods, keeps its colours, and is linked both ways.
+13. The change tools are offered only after a successful read in the same run, every run starts small again, a call made too early is refused with advice and works after the read, and the server lists all tools.
+14. The "How it works" page names exactly the tools that the server lists, uses real section kinds and moods, keeps its colours, and is linked both ways.
 
 **Agent tests with a scripted fake model:** step limit, repeated call, unknown tool, attempt to approve, rate limit, cancel, and no key in any log.
 

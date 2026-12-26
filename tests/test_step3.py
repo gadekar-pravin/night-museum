@@ -310,14 +310,14 @@ def test_visitor_mode(studio, monkeypatch):
     call("swap_work", **swap_args(ex))
     monkeypatch.setattr(server, "SCOPES", {"museum:read"})
     before = store.load(ex["id"])
-    _, app = studio(says(None, ("update_exhibition", {"exhibition_id": ex["id"], "base_revision": 2, "mood": "moss"})), says("Refused."), visitor=True)
+    _, app = studio(says(None, ("get_exhibition", {"exhibition_id": ex["id"]})), says(None, ("update_exhibition", {"exhibition_id": ex["id"], "base_revision": 2, "mood": "moss"})), says("Refused."), visitor=True)
     with app as c:
         card = stage(c)["card"]
         after = post(c, "decide", decision="approve", **{k: card[k] for k in ("exhibition_id", "change_id", "fingerprint")})
         assert "Permission denied" in after["now"]["notice"] and after["now"]["visitor"]
         post(c, "ask", prompt="Change the mood")
         events = finish(c)["now"]["events"]
-        assert not events[0]["ok"] and "Permission denied" in events[0]["result"] and store.load(ex["id"]) == before
+        assert not events[1]["ok"] and "Permission denied" in events[1]["result"] and store.load(ex["id"]) == before
 
 
 # ---------- when things go wrong ----------
@@ -580,7 +580,7 @@ def test_a_decision_with_a_lost_answer_shows_the_truth(studio):
 @pytest.mark.parametrize("tool, change", [("update_exhibition", lambda ex: {"mood": "ember"}), ("remove_work", lambda ex: {"work_id": 2, "reason": WHY})])
 def test_a_save_with_a_lost_answer_still_reaches_the_wall(studio, tool, change):
     ex = make(mood="moss")
-    s, app = studio(says(None, (tool, {"exhibition_id": ex["id"], "base_revision": 1} | change(ex))), says("Done."))
+    s, app = studio(says(None, ("get_exhibition", {"exhibition_id": ex["id"]})), says(None, (tool, {"exhibition_id": ex["id"], "base_revision": 1} | change(ex))), says("Done."))
     s.museum.factory = Broken(tool)
     with app as c:
         assert stage(c)["revision"] == 1

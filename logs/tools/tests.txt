@@ -1,0 +1,9 @@
+Full test run, 26 December 2026, after the last change
+test_disclosure.py: 12 passed in 0.86s
+test_how.py: 7 passed in 0.39s
+test_question.py: 29 passed in 2.09s
+test_step1.py: 131 passed in 8.75s
+test_step2.py: 110 passed in 6.91s
+test_step3.py: 103 passed in 5.49s
+test_step4.py: 54 passed in 4.39s
+test_zoom.py: 36 passed in 14.34s

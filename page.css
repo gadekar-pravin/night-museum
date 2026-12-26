@@ -76,15 +76,24 @@ html { scroll-padding-top: 8rem; }  /* below what stays at the top */
 .nm-section:last-child:not(.nm-spotlight) { padding-bottom: 7rem; }
 
 /* a painting is never cropped, rounded or covered: its frame has its own shape, and the light falls around it */
-.nm-frame { --tall: 36rem; flex: none; width: min(100%, var(--tall) * var(--shape)); aspect-ratio: var(--shape); background: color-mix(in srgb, var(--ink) 9%, transparent); box-shadow: 0 .6rem 1.6rem #0006, 0 0 7rem 1rem color-mix(in srgb, var(--lit) 62%, transparent); }
+.nm-frame { --tall: 36rem; --rim: 1.3rem; position: relative; isolation: isolate; flex: none; margin: var(--rim); width: min(100% - 2 * var(--rim), var(--tall) * var(--shape)); aspect-ratio: var(--shape); background: color-mix(in srgb, var(--ink) 9%, transparent); box-shadow: 0 .6rem 1.6rem #0006, 0 0 7rem 1rem color-mix(in srgb, var(--lit) 62%, transparent); }
 .nm-picture { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: 0; }
+.nm-frame .nm-picture { position: relative; z-index: 1; }
+/* an old gilt frame around it: gold lit from the upper left, an inner step where light and shadow change sides, then a cream mat. It lies outside the painting */
+.nm-frame::before, .nm-frame::after { content: ""; position: absolute; pointer-events: none; border-style: solid; }
+.nm-frame::before { inset: calc(-1 * var(--rim)); border-width: calc(var(--rim) * .56); border-color: #d8b469 #8f6a2c #71501d #bb9145; background: #e6dbc1; box-shadow: 0 0 0 1px #33220a, 0 .9rem 2rem #0009; }
+.nm-frame::after { inset: calc(var(--rim) * -.46); border-width: calc(var(--rim) * .17); border-color: #6b4b1b #c79d50 #e2c27c #8a6528; box-shadow: 0 0 0 1px #33220a99, inset 0 0 0 1px #33220a66; }
+.nm-frame:is(.nm-thumb, .nm-peek) { --rim: 0rem; }
+.nm-frame:is(.nm-thumb, .nm-peek)::before, .nm-frame:is(.nm-thumb, .nm-peek)::after { content: none; }
 
 .nm-effect, .nm-note, .nm-facts, .nm-label, .nm-about, .nm-caption, .nm-dim, .nm-lead, .nm-reason, .nm-name, .nm-said > span, .nm-event > *, .nm-saved > div > * { display: block; }
 
 /* placards */
-.nm-placard { position: relative; z-index: 1; --foreground: var(--print); --muted-foreground: var(--faded); --border: #cfc9b8; background: var(--paper); color: var(--print); padding: 1.3rem 1.45rem .5rem; width: 100%; max-width: 27rem; box-shadow: 0 .3rem 1rem #0005; }
+.nm-placard { position: relative; z-index: 1; --faded: #5c4728; --foreground: var(--print); --muted-foreground: var(--faded); --border: #c9b68d; background: radial-gradient(120% 120% at 50% 40%, #f4ebd3 55%, #e3d1a6); color: var(--print); padding: 1.7rem 1.75rem .9rem; width: 100%; max-width: 27rem; box-shadow: 0 .3rem 1rem #0005; }
+.nm-placard::before { content: ""; position: absolute; inset: .5rem; border: 4px double #94744399; pointer-events: none; }  /* the ruled border of an old museum card */
 .nm-placard .nm-name { font-size: 1.6rem; font-weight: 600; line-height: 1.12; margin: 0 0 .5rem; }
-.nm-placard .nm-facts { color: var(--faded); font-size: .84rem; }
+.nm-placard .nm-facts { color: var(--faded); font-family: var(--display); font-style: italic; font-weight: 500; font-size: 1.12rem; line-height: 1.35; font-variant-numeric: lining-nums; }
+.nm-placard .nm-label { border-top: 1px solid #94744366; padding-top: .85rem; }
 .nm-placard button, .nm-placard button * { font-family: var(--body); font-size: .9rem; font-weight: 500; }
 .nm-label { font-size: 1rem; line-height: 1.55; margin-top: .85rem; }
 .nm-ai { display: block; margin-top: .7rem; font-size: .78rem; color: var(--faded); }
@@ -96,6 +105,9 @@ html { scroll-padding-top: 8rem; }  /* below what stays at the top */
 .nm-slide, .nm-spot { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(16rem, 1fr); gap: 3.5rem; align-items: center; }
 .nm-journey > :last-child { margin-inline: calc(-1 * var(--side)); }  /* from edge to edge, or the carousel would cut off the light */
 .nm-slide { padding: 4.5rem var(--side); }
+.nm-slide:not(.nm-wide) { display: flex; }  /* the painting starts where the heading does, and its label hangs right beside it */
+.nm-slide:not(.nm-wide) .nm-frame { flex: 0 1 auto; width: calc(var(--tall) * var(--shape)); min-width: 0; }
+.nm-slide:not(.nm-wide) .nm-placard { flex: 1 0 20rem; max-width: 30rem; }
 .nm-slide .nm-frame { --tall: min(34rem, 66vh); justify-self: center; box-shadow: 0 .6rem 1.6rem #0006, 0 0 4.4rem color-mix(in srgb, var(--lit) 62%, transparent); }
 .nm-slide.nm-wide, .nm-spot.nm-wide { grid-template-columns: minmax(0, 1fr); }
 .nm-journey .nm-note { margin-bottom: 0; }
@@ -109,7 +121,7 @@ html { scroll-padding-top: 8rem; }  /* below what stays at the top */
 .nm-shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 4rem 2.5rem; align-items: end; }
 .nm-shelf .nm-side { display: grid; grid-template-rows: subgrid; grid-row: span 3; gap: 1.2rem; }
 .nm-shelf .nm-side:not(:has(.nm-year)) { grid-row: span 2; }
-.nm-shelf .nm-frame { --tall: 15rem; align-self: end; }
+.nm-shelf .nm-frame { --tall: 15rem; --rim: .95rem; align-self: end; }
 .nm-shelf .nm-placard { align-self: start; }
 .nm-shelf .nm-frame, .nm-peek, .nm-thumb { box-shadow: 0 .5rem 1.4rem #0006, 0 0 3.4rem color-mix(in srgb, var(--lit) 55%, transparent); }
 .nm-group { margin: 2.5rem 0 1rem; font-size: 1.6rem; }
@@ -131,8 +143,8 @@ html { scroll-padding-top: 8rem; }  /* below what stays at the top */
 /* one painting alone in the night */
 .nm-spotlight { --ink: #f2eee5; --soft: #bab5aa; --accent-light: var(--lamp); --lit: color-mix(in srgb, var(--lamp) 45%, var(--night)); color: var(--ink); background: var(--night); margin-top: 7rem; padding-top: 6rem; padding-bottom: 7rem; }
 .nm-spot { grid-template-columns: minmax(16rem, 1fr) minmax(0, 1.75fr); }
-.nm-spot .nm-frame { --tall: min(44rem, 82vh); order: 2; justify-self: center; }
-.nm-spot.nm-wide .nm-frame { order: 0; }
+.nm-spot .nm-frame { --tall: min(44rem, 82vh); order: 2; justify-self: end; }
+.nm-spot.nm-wide .nm-frame { order: 0; justify-self: center; }
 .nm-spotlight + .nm-section { padding-top: 6rem; }
 .nm-measures { display: flex; gap: 2.5rem; font-variant-numeric: lining-nums; }
 
@@ -231,9 +243,11 @@ html { scroll-padding-top: 8rem; }  /* below what stays at the top */
   .nm-shelfful { padding: 1.4rem 1.2rem; }
   .nm-print { height: 6rem; max-width: 100%; }
   .nm-slide, .nm-spot, .nm-pair { grid-template-columns: minmax(0, 1fr); gap: 1.8rem; }
-  .nm-slide { align-content: start; padding: 2.4rem 1.2rem; }
+  .nm-slide, .nm-slide:not(.nm-wide) { display: grid; align-content: start; padding: 2.4rem 1.2rem; }
+  .nm-slide:not(.nm-wide) .nm-frame { width: min(100% - 2 * var(--rim), var(--tall) * var(--shape)); }
+  .nm-spot .nm-frame { justify-self: start; }
   .nm-pair { gap: 3.5rem; }
-  .nm-frame { --tall: 62vh !important; }
+  .nm-frame { --tall: 62vh !important; --rim: .95rem; }
   .nm-spot .nm-frame { order: 0; }
   .nm-shelf .nm-frame { --tall: 18rem !important; }
   .nm-dot, .nm-dot:hover { width: 1.7rem; height: 1.7rem; border-width: 2px; }

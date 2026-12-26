@@ -153,6 +153,7 @@ Everything except the 3D canvas is Prefab. *Proven:* a Prefab page can poll a li
 - A request carries the version of the wall that you see. If another tab changed the wall, the request is refused and the page shows the new wall first.
 - The page asks for updates about once a second. It replaces the layout and the room when the exhibition id **or** its revision changes, or when the exhibition is deleted.
 - The colours of the whole page follow the mood of the exhibition on the wall.
+- Large paintings hang in a slim gilt frame with a cream mat, drawn outside the picture so that nothing is covered. Small ones stay plain. Labels look like old museum cards, and each hangs right beside or below its painting.
 - On narrow screens the columns stack.
 
 **Text safety.** Prefab runs anything inside `{{ }}` when text is placed directly in a component or in chart data, and that can expose page values (*proven*). So:

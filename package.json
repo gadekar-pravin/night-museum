@@ -1,0 +1,9 @@
+{
+  "name": "night-museum-room",
+  "private": true,
+  "description": "The 3D room needs one library, served from this folder.",
+  "type": "module",
+  "dependencies": {
+    "three": "0.170.0"
+  }
+}

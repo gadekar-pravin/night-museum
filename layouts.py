@@ -46,8 +46,9 @@ QUESTIONS = {"swap": ("Swap this painting?", "Hang replacement"), "remove": ("Ta
 def page_state(ex: dict, card: dict | None) -> dict:
     """Everything the page shows. The approval card and its fingerprint travel together, so a click signs what was seen."""
     works = {w["id"]: w for w in ex["works"]}
-    show = {"id": ex["id"], "title": ex["title"], "revision": ex["revision"], "count": f"{len(works)} paintings", "card": None,
+    show = {"id": ex["id"], "title": ex["title"], "revision": ex["revision"], "mood": ex["mood"], "count": f"{len(works)} paintings", "card": None,
             "works": {f"w{i}": facts(w) for i, w in works.items()},
+            "wall": [{k: facts(w)[k] for k in ("id", "title", "line", "size", "image")} | {k: w[k] for k in ("aspect", "width_m", "height_m")} for w in ex["works"]],
             "sections": {f"s{n}": {"heading": s["heading"], "note": s["note"], "light": [{"work": str(k), "light": lightness(works[i]["palette"])} for k, i in enumerate(s["work_ids"], 1) if works[i]["palette"]]}
                          for n, s in enumerate(ex["sections"])}}
     if c := ex["change"]:
@@ -176,21 +177,12 @@ BUILD = {"journey": journey, "face_to_face": face_to_face, "timeline": timeline,
 
 
 # ---------- the whole page ----------
-def wall(ex: dict) -> None:
-    """Every work, always, in wall order. The lights come up one painting at a time."""
-    with Div(css_class="nm-wall"):
-        for n, w in enumerate(ex["works"]):
-            with Div(css_class="nm-hung", style={"animationDelay": f"{0.3 + n * 0.45:.2f}s", "--shape": str(w["aspect"])}):
-                picture(w["id"])
-
-
 def build(ex: dict, card: dict | None = None) -> PrefabApp:
     works = {w["id"]: w for w in ex["works"]}
     placed = {i for s in ex["sections"] for i in s["work_ids"]}
     also = [i for i in works if i not in placed]
     with PrefabApp(title="Night Museum", mode="dark", state={"show": page_state(ex, card)}, css=[CSS]) as app:
         with Div(css_class=f"nm-exhibition nm-{ex['mood']}"):
-            wall(ex)
             with Div(css_class="nm-title"):
                 H1("{{ show.title }}")
                 Text("{{ show.count }}, version {{ show.revision }}. Pictures and facts: the Cleveland Museum of Art, open licence.", css_class="nm-facts")

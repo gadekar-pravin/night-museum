@@ -25,7 +25,7 @@ import uvicorn
 from dotenv import load_dotenv
 from prefab_ui.actions import Fetch, SetInterval, SetState
 from prefab_ui.app import PrefabApp
-from prefab_ui.components import (H1, H2, H3, Button, Div, Form, Image, Input, Loader, Link, Row, Slot, Small, Span, Svg, Text)
+from prefab_ui.components import (H1, H2, H3, Button, Div, Embed, Form, Image, Input, Loader, Link, Row, Slot, Small, Span, Svg, Switch, Text)
 from prefab_ui.components.control_flow import Else, ForEach, If
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -38,6 +38,7 @@ import approval
 import layouts
 
 HERE = Path(__file__).parent
+THREE = HERE / "node_modules" / "three" / "build" / "three.module.min.js"
 EXAMPLES = ["Monsoon", "Moonlight", "Winter", "Longing", "Love", "Solitude"]
 
 
@@ -399,18 +400,37 @@ def approval_card() -> None:
                 Button("Keep as it is", disabled="{{ busy || now.visitor }}", on_click=choose("reject"))
 
 
+def hall() -> None:
+    """The 3D room. It stays outside the slot, so a new layout never restarts it. State reaches it through the address."""
+    with Div(css_class="nm-hall"):
+        Embed(url="/room#id={{ show ? show.id : '' }}&rev={{ show ? show.revision : 0 }}&real={{ real }}&focus={{ focus }}&step={{ step }}", aria_label="The gallery in 3D", css_class="nm-room")
+        with If("!show"):
+            with Div(css_class="nm-dark"):
+                H1("The museum is dark")
+                Text("Ask the curator for an exhibition and the lights come up.")
+    with If("show"):
+        with Div(css_class="nm-walk"):
+            with ForEach("show.wall"):
+                Button("{{ $index + 1 }}. {{ real && $item.size == 'Size unknown' ? 'Size unknown: ' : '' }}{{ $item.title }}", size="sm", variant="outline", css_class="nm-step", on_click=step_to("{{ $item.id }}"))
+            Button("Whole wall", size="sm", variant="outline", on_click=step_to(""))
+            Switch(name="real", label="True sizes", value=False)
+
+
+def step_to(work: str) -> list:
+    """`step` changes on every click, so the room listens even when the same painting is chosen again."""
+    return [SetState("focus", work), SetState("step", "{{ step + 1 }}")]
+
+
 def shell(first: dict, page_token: str) -> PrefabApp:
-    state = {"now": first["now"], "show": first["show"], "stage": first["stage"], "prompt": "", "busy": False, "lost": False, "stale": False, "page_token": page_token}
+    state = {"now": first["now"], "show": first["show"], "stage": first["stage"], "prompt": "", "real": False, "focus": "", "step": 0, "busy": False, "lost": False, "stale": False, "page_token": page_token}
     look = SetInterval(1000, while_="{{ true }}", on_tick=Fetch.get("/ui/now?seen={{ now.version }}", on_success=take(), on_error=SetState("lost", True)))
     with PrefabApp(title="Night Museum", mode="dark", state=state, css=[layouts.CSS], on_mount=look) as app:
         with Div(css_class="nm-studio"):
             desk()
             with Div():
                 approval_card()
-                with Slot("stage"):
-                    with Div(css_class="nm-dark"):
-                        H1("The museum is dark")
-                        Text("Ask the curator for an exhibition and the lights come up.")
+                hall()
+                Slot("stage")
     return app
 
 
@@ -465,6 +485,20 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
         seen = request.query_params.get("seen", "")
         return JSONResponse(studio.snapshot(int(seen) if re.fullmatch(r"\d{1,15}", seen) else 0), headers={"Cache-Control": "no-store"})
 
+    async def room(request):
+        """What hangs in the 3D room now."""
+        s = studio.show or {"id": None, "revision": 0, "mood": None, "wall": []}
+        return JSONResponse({"id": s["id"], "revision": s["revision"], "mood": s["mood"], "works": s["wall"]}, headers={"Cache-Control": "no-store"})
+
+    def own(file: str, kind: str):
+        async def send_file(request):
+            return FileResponse(HERE / file, media_type=kind, headers={"Cache-Control": "no-cache", "Content-Security-Policy": "default-src 'self' 'unsafe-inline' data: blob:; frame-ancestors 'self'"})
+        return send_file
+
+    async def library(request):
+        """The one npm package. The room explains what to do when it is missing."""
+        return FileResponse(THREE, media_type="text/javascript") if THREE.exists() else PlainTextResponse("Run npm install in the night-museum folder.", 404)
+
     async def image(request):
         path = images / f"{request.path_params['id']}.jpg"
         return FileResponse(path, media_type="image/jpeg") if path.is_file() else PlainTextResponse("Not found", status_code=404)
@@ -477,6 +511,7 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
 
     return Starlette(
         routes=[Route("/", home), Route("/ui/now", now), Route("/img/{id:int}.jpg", image),
+                Route("/ui/room", room), Route("/room", own("room.html", "text/html")), Route("/hang.js", own("hang.js", "text/javascript")), Route("/three.js", library),
                 *(Route(f"/ui/{name}", guarded(f), methods=["POST"]) for name, f in (("ask", ask), ("stop", stop), ("open", open_one), ("decide", decide)))],
         middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])], lifespan=lifespan)
 
@@ -500,6 +535,8 @@ def main() -> int:
     print(f"\nNight Museum{' (visitor, read-only)' if a.visitor else ''}: open http://127.0.0.1:{a.port}\nPress Ctrl+C to stop.\n")
     if not key:
         print("GEMINI_API_KEY is missing, so the curator cannot work. Saved exhibitions still open.\n")
+    if not THREE.exists():
+        print('The 3D room needs one more step: run "npm install" in this folder. Until then, the paintings hang on a flat wall.\n')
     uvicorn.run(create_app(studio, secrets.token_urlsafe(24), a.data / "images"), host="127.0.0.1", port=a.port, log_level="warning")
     return 0
 

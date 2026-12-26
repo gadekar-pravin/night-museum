@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>The gallery</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #08090c; color: #ece8df; font: 15px "Avenir Next", "Segoe UI", system-ui, sans-serif; }
+  canvas { display: block; touch-action: pan-y; }
+  p { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
+  .over { position: absolute; left: 1rem; max-width: min(34rem, calc(100% - 3.6rem)); padding: .55rem .8rem; background: #000b; }
+  #caption { bottom: 1rem; pointer-events: none; }
+  #caption p + p { color: #bcb6aa; font-size: .85em; }
+  #note { top: 1rem; color: #f2c572; }
+  /* the wall without 3D: every painting, lit one by one */
+  #flat { position: absolute; inset: 0; display: flex; align-items: center; justify-content: safe center; gap: clamp(1.2rem, 3vw, 3.5rem); overflow-x: auto; padding: 3.5rem 2.5rem 1.5rem; background: var(--wall); }
+  #flat figure { flex: min(var(--shape), 1.9) 1 0; min-width: 5.5rem; max-width: min(calc(19rem * var(--shape)), 34rem); margin: 0; animation: light 1.6s ease-out backwards; }
+  #flat img { display: block; width: 100%; aspect-ratio: var(--shape); background: #57534e; box-shadow: 0 .8rem 1.4rem #0009, 0 0 4rem 1rem var(--lit); }
+  #flat figcaption { width: max-content; margin: .8rem auto 0; padding: .05rem .45rem; background: #f6f2e8; color: #24211b; font-weight: 600; font-size: .8rem; }
+  @keyframes light { from { filter: brightness(.08); opacity: .5; } 55% { filter: brightness(1.25); } to { filter: none; opacity: 1; } }
+  @media (max-width: 40rem) { #flat { justify-content: flex-start; padding-left: 1.5rem; } #flat figure { flex: 0 0 auto; width: min(calc(11rem * var(--shape)), 18rem); } }
+  @media (prefers-reduced-motion: reduce) { #flat figure { animation: none; } }
+  [hidden] { display: none !important; }
+</style>
+<div id="flat" hidden></div>
+<div id="caption" class="over" aria-live="polite" hidden><p></p><p></p></div>
+<p id="note" class="over" role="status" hidden></p>
+<script type="module">
+// The gallery. The page around it says what to show through the address (see `read` in hang.js).
+// The works come from /ui/room. All outside text is set with textContent, never as HTML.
+import { hang, closeUp, rim, photo, read, asked, FOV } from '/hang.js';
+
+const MOODS = { // wall, floor, lamp light, light on the unlit room
+  ember:    [0x74402f, 0x3a2016, 0xffd9ae, 0x6a4a44],
+  indigo:   [0x3a4268, 0x1b1d2a, 0xf2efff, 0x4a5590],
+  moss:     [0x46584a, 0x2a271c, 0xffefd2, 0x4a6256],
+  ivory:    [0xd9d0bd, 0x8a6238, 0xfff4e2, 0xb9b3a6],
+  charcoal: [0x55575e, 0x26221f, 0xfff0dc, 0x55575e],
+};
+const DARK = [0x23262f, 0x14151a, 0xffffff, 0x3d4458];
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+const $ = id => document.getElementById(id), [name, facts] = $('caption').children;
+let room = { id: null, revision: 0, mood: null, works: [] }, want = {}, draw = null;
+
+const say = text => { $('note').textContent = text; $('note').hidden = !text; };
+const focused = () => room.works.findIndex(w => String(w.id) === want.focus);
+function caption() {
+  const w = room.works[focused()];
+  $('caption').hidden = !w;
+  if (w) { name.textContent = w.title; facts.textContent = `${w.line}. ${w.size}`; }
+}
+
+// ---------- what to show ----------
+let turn = 0;
+async function load(tries = 0) {
+  const mine = ++turn;
+  let next = null;
+  try {
+    const r = await fetch('/ui/room');
+    if (r.ok) next = await r.json();
+  } catch { /* the studio may be restarting */ }
+  if (mine !== turn) return;
+  trouble(next ? '' : 'The gallery is not answering. Trying again…');
+  if (!next || !asked(next, want)) return setTimeout(() => mine === turn && load(tries + 1), Math.min(8000, 800 * 2 ** tries));
+  room = next;
+  if (focused() < 0) want.focus = null; // the work was taken down, so do not walk back if it returns
+  draw(); caption();
+}
+let lasting = ''; // why there is no 3D
+const trouble = text => say(text || lasting);
+function listen() {
+  const was = want;
+  want = read(location.hash, was);
+  if (want.id !== was.id || want.rev !== was.rev) load(); else { draw(); caption(); }
+}
+function walk(id) { want = { ...want, focus: id }; draw(); caption(); }
+addEventListener('keydown', e => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key], n = room.works.length;
+  if (e.key === 'Escape') walk(null);
+  else if (step && n) { e.preventDefault(); walk(String(room.works[focused() < 0 ? (step > 0 ? 0 : n - 1) : (focused() + step + n) % n].id)); }
+});
+
+// ---------- without 3D ----------
+function flat(why) {
+  lasting = why + ' The paintings hang on a flat wall, and true sizes are off.'; say(lasting);
+  $('flat').hidden = false;
+  let shown = '', lit = null;
+  const reach = () => $('flat').children[focused()]?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: still.matches ? 'auto' : 'smooth' });
+  draw = () => {
+    const key = room.id + '/' + room.revision, other = room.id !== lit;
+    if (key === shown) return reach();
+    shown = key; lit = room.id;
+    document.body.style.cssText = { ember: '--wall:#3b1d17;--lit:#7a3b26', indigo: '--wall:#171d38;--lit:#35437d', moss: '--wall:#1b2a22;--lit:#3d5c48', ivory: '--wall:#ddd6c7;--lit:#fbf8f0', charcoal: '--wall:#232427;--lit:#4b4d53' }[room.mood] || '--wall:#101115';
+    $('flat').replaceChildren(...room.works.map((w, i) => {
+      const figure = document.createElement('figure'), img = document.createElement('img'), number = document.createElement('figcaption');
+      figure.style.cssText = `--shape:${Number(w.aspect) || 1};${other ? `animation-delay:${.3 + i * .45}s` : 'animation:none'}`;
+      img.src = w.image; img.alt = w.title; number.textContent = i + 1; figure.append(img, number);
+      figure.onclick = () => walk(String(w.id) === want.focus ? null : String(w.id));
+      return figure;
+    }));
+    reach();
+  };
+  draw();
+}
+
+// ---------- with 3D ----------
+function solid(T, gl) {
+  document.body.prepend(gl.domElement);
+  gl.setPixelRatio(Math.min(devicePixelRatio, 2));
+  gl.toneMapping = T.ACESFilmicToneMapping;
+  const scene = new T.Scene(), cam = new T.PerspectiveCamera(FOV, 1, .05, 500), colour = i => new T.Color(DARK[i]);
+  const look = { wall: colour(0), floor: colour(1), lamp: colour(2), air: colour(3) };
+  scene.background = new T.Color(0x08090c);
+  const mesh = (shape, material, x = 0, y = 0, z = 0, order = 0) => { const m = new T.Mesh(shape, material); m.position.set(x, y, z); m.renderOrder = order; return m; };
+  const plane = new T.PlaneGeometry(1, 1), box = new T.BoxGeometry(1, 1, 1);
+
+  // The wall goes on below the floor, and the floor lets a little of it through: a polished floor without a second drawing.
+  const wall = mesh(plane, new T.MeshStandardMaterial({ roughness: .96 }), 0, 1.1, 0); wall.scale.set(400, 200, 1);
+  const floor = mesh(plane, new T.MeshStandardMaterial({ roughness: .55, transparent: true, opacity: .84 }), 0, 0, 100, 5); floor.scale.set(400, 200, 1); floor.rotation.x = -Math.PI / 2;
+  const skirting = mesh(box, new T.MeshStandardMaterial({ roughness: .8 }), 0, .07, .02); skirting.scale.set(400, .14, .04);
+  const air = new T.HemisphereLight(0xffffff, 0x000000, .5);
+  scene.add(wall, floor, skirting, air);
+
+  const soft = (() => { // a soft dark patch, used as the shadow behind each frame
+    const c = Object.assign(document.createElement('canvas'), { width: 128, height: 128 }), g = c.getContext('2d');
+    g.filter = 'blur(9px)'; g.fillRect(24, 24, 80, 80);
+    return new T.CanvasTexture(c);
+  })();
+  function sign(text) { // the number under each picture
+    const c = Object.assign(document.createElement('canvas'), { width: 512, height: 64 }), g = c.getContext('2d');
+    g.font = '600 44px "Avenir Next", "Segoe UI", system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    const wide = Math.min(500, g.measureText(text).width + 40);
+    g.fillStyle = '#f6f2e8'; g.fillRect(256 - wide / 2, 0, wide, 64); g.fillStyle = '#24211b'; g.fillText(text, 256, 35);
+    const t = new T.CanvasTexture(c); t.colorSpace = T.SRGBColorSpace;
+    return t;
+  }
+
+  // Someone 1.7 m tall, shown with true sizes, as a dark outline. 850 drawing units are 1.7 m.
+  const person = (() => {
+    const c = Object.assign(document.createElement('canvas'), { width: 400, height: 860 }), g = c.getContext('2d');
+    g.fillStyle = '#0b0b0f'; g.translate(200, 5);
+    g.beginPath(); g.ellipse(0, 50, 37, 50, 0, 0, 7); g.fill();
+    g.fill(new Path2D('M-17 90 L-19 126 C-30 142 -84 142 -96 176 C-108 230 -112 330 -108 430 C-107 452 -88 452 -86 432 L-76 270 L-84 560 L-72 560 L-62 832 C-74 842 -84 850 -72 850 L-14 850 L-6 575 L6 575 L14 850 L72 850 C84 850 74 842 62 832 L72 560 L84 560 L76 270 L86 432 C88 452 107 452 108 430 C112 330 108 230 96 176 C84 142 30 142 19 126 L17 90 Z'));
+    const t = new T.CanvasTexture(c); t.colorSpace = T.SRGBColorSpace;
+    const m = mesh(plane, new T.MeshBasicMaterial({ map: t, transparent: true, toneMapped: false }), 0, .85, .07, 6); // against the wall: nearer to us, it would look too big
+    m.scale.set(1.7 * 400 / 850, 1.7 * 860 / 850, 1); m.visible = false; scene.add(m);
+    return m;
+  })();
+
+  // Eight lamps from the start: adding a lamp later would stop the picture while the graphics card prepares.
+  const lamps = Array.from({ length: 8 }, () => {
+    const light = new T.SpotLight(0xffffff, 0, 0, .5, 1, 1.4), target = light.target;
+    scene.add(light, target);
+    return { light, target, power: 0, x: 0, y: 1.5, w: 1 };
+  });
+
+  const loader = new T.TextureLoader(), pictures = new Map(), pieces = new Map(), falling = [];
+  const picture = w => {
+    if (!pictures.has(w.id)) pictures.set(w.id, loader.loadAsync(w.image).then(t => { t.colorSpace = T.SRGBColorSpace; t.anisotropy = 8; return t; }, () => null));
+    return pictures.get(w.id);
+  };
+  function piece(w, drop) {
+    const group = new T.Group();
+    const paint = new T.MeshBasicMaterial({ toneMapped: false }), mirror = new T.MeshBasicMaterial({ color: 0, toneMapped: false });
+    const p = { id: w.id, group, drop, now: null, bright: 0, known: false, label: '',
+      shadow: mesh(plane, new T.MeshBasicMaterial({ map: soft, transparent: true, opacity: 0, depthWrite: false }), 0, 0, .004, 1),
+      frame: mesh(box, new T.MeshStandardMaterial({ color: 0x9a7838, roughness: .42, metalness: .35 })),
+      face: mesh(plane, paint, 0, 0, .054), mirror: mesh(plane, mirror, 0, 0, .054),
+      sign: mesh(plane, new T.MeshBasicMaterial({ transparent: true, toneMapped: false }), 0, 0, .012, 2) };
+    p.face.userData.id = w.id;
+    group.add(p.shadow, p.frame, p.face, p.sign); scene.add(group, p.mirror);
+    picture(w).then(t => { if (t && !p.gone) { p.known = true; for (const m of [paint, mirror]) { m.map = t; m.needsUpdate = true; } } });
+    return p;
+  }
+  function clear(p) {
+    p.gone = true; scene.remove(p.group, p.mirror);
+    for (const m of [p.shadow, p.frame, p.face, p.mirror, p.sign]) { if (m === p.sign) m.material.map?.dispose(); m.material.dispose(); }
+  }
+  function forget() { // free the pictures that nothing shows, not even a falling frame
+    for (const [id, t] of pictures) if (!pieces.has(id) && !falling.some(p => p.id === id)) { pictures.delete(id); t.then(t => t?.dispose()); }
+  }
+
+  let shown = null, stand = { x: 0, y: 1.55, z: 6 }, spots = [], near = false;
+  draw = () => {
+    const view = innerWidth / Math.max(innerHeight, 1), other = room.id !== shown, f = focused();
+    const plan = hang(room.works, view, want.real);
+    spots = plan.spots;
+    if (other) { // another exhibition: the lights go out, the walls change in the dark, the lights come up one by one
+      for (const p of [...pieces.values(), ...falling]) clear(p);
+      pieces.clear(); falling.length = 0; shown = room.id;
+      lamps.forEach((l, i) => { l.power = still.matches ? 1 : -.35 - i * .42; });
+    }
+    for (const [id, p] of pieces) if (!room.works.some(w => w.id === id)) { pieces.delete(id); still.matches ? clear(p) : falling.push(p); }
+    room.works.forEach((w, i) => {
+      let p = pieces.get(w.id);
+      if (!p && (p = falling.find(f => f.id === w.id))) { falling.splice(falling.indexOf(p), 1); p.speed = 0; pieces.set(w.id, p); } // it comes back while it falls
+      if (!p) { pieces.set(w.id, p = piece(w, other || still.matches ? 0 : 3.4)); if (!other && !still.matches) lamps[i].power = -.5; }
+      p.lamp = lamps[i]; p.spot = spots[i]; p.now ||= { ...spots[i] }; p.aspect = w.aspect;
+      const label = String(i + 1) + (want.real && w.size === 'Size unknown' ? '  size unknown' : '');
+      if (label !== p.label) { p.label = label; p.sign.material.map?.dispose(); p.sign.material.map = sign(label); p.sign.material.needsUpdate = true; }
+    });
+    forget();
+    near = f >= 0; stand = near ? closeUp(spots[f], view) : plan.stand;
+    person.visible = want.real && !!room.works.length; person.position.x = plan.person;
+    const m = MOODS[room.mood] || DARK;
+    Object.keys(look).forEach((k, i) => look[k].setHex(m[i]));
+  };
+
+  const fit = () => { gl.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / Math.max(innerHeight, 1); cam.updateProjectionMatrix(); draw(); };
+  addEventListener('resize', fit);
+
+  // Click a painting to walk to it. Click again to step back.
+  const ray = new T.Raycaster(), hit = e => { ray.setFromCamera(new T.Vector2(e.offsetX / innerWidth * 2 - 1, 1 - e.offsetY / innerHeight * 2), cam); return ray.intersectObjects([...pieces.values()].map(p => p.face))[0]?.object.userData.id; };
+  gl.domElement.addEventListener('click', e => { const id = hit(e); walk(id === undefined || String(id) === want.focus ? null : String(id)); });
+  gl.domElement.addEventListener('pointermove', e => { gl.domElement.style.cursor = hit(e) === undefined ? '' : 'pointer'; });
+
+  const clock = new T.Clock(), at = new T.Vector3(0, 1.5, 9);
+  const glide = (from, to, k) => from + (to - from) * k;
+  function frame() {
+    const dt = Math.min(clock.getDelta(), .3), k = still.matches ? 1 : 1 - Math.exp(-dt * 3), f = focused();
+    at.x = glide(at.x, stand.x + (near || still.matches ? 0 : Math.sin(clock.elapsedTime * .25) * .2), k); at.y = glide(at.y, stand.y, k); at.z = glide(at.z, stand.z, k);
+    cam.position.copy(at); cam.near = Math.min(1, at.z * .3); cam.updateProjectionMatrix(); // far walls need the finer depth
+    wall.material.color.lerp(look.wall, k); skirting.material.color.copy(wall.material.color).multiplyScalar(.45); floor.material.color.lerp(look.floor, k); air.color.lerp(look.air, k);
+    lamps.forEach((l, i) => {
+      l.power = Math.min(1, l.power + dt * .75);
+      const s = spots[i], p = Math.max(0, l.power), up = p * p * (3 - 2 * p) * (s ? 1 : 0) * (near && f !== i ? .35 : 1);
+      l.up = still.matches ? up : glide(l.up || 0, up, 1 - Math.exp(-dt * 9));
+      if (s) { l.x = glide(l.x, s.x, l.up < .02 ? 1 : k); l.y = glide(l.y, s.y, l.up < .02 ? 1 : k); l.w = Math.max(s.w, s.h); }
+      l.light.color.copy(look.lamp); l.light.intensity = l.up * 8 * (1 + l.w * .35);
+      l.light.position.set(l.x, l.y + 2.1, 2.3 + l.w * .5); l.target.position.set(l.x, l.y, 0); l.light.angle = Math.min(1.2, .5 + l.w * .16);
+    });
+    for (const p of pieces.values()) {
+      const s = p.spot;
+      for (const key of ['x', 'y', 'w', 'h']) p.now[key] = glide(p.now[key], s[key], k);
+      p.drop = glide(p.drop, 0, k); p.bright = p.lamp.up;
+      place(p);
+    }
+    for (const p of [...falling]) {
+      if (still.matches) p.drop = -99;
+      p.speed = (p.speed || 0) + dt * 7; p.drop -= p.speed * dt; p.bright *= 1 - Math.min(1, dt * 2.5);
+      place(p);
+      if (p.now.y + p.drop < -3) { clear(p); falling.splice(falling.indexOf(p), 1); forget(); }
+    }
+    gl.render(scene, cam);
+  }
+  function place(p) {
+    const { x, y, w, h } = p.now, edge = rim(h), b = p.bright, [across, tall] = photo(w, h, p.aspect);
+    p.group.position.set(x, y + p.drop, 0);
+    p.face.scale.set(across, tall, 1); p.frame.scale.set(w + edge * 2, h + edge * 2, .05); p.frame.position.z = .027;
+    p.shadow.scale.set((w + edge * 2) * 1.6, (h + edge * 2) * 1.6, 1); p.shadow.position.y = -.07; p.shadow.material.opacity = .2 + b * .6;
+    p.face.material.color.setScalar(p.known ? .035 + b * .965 : .05 + b * .12);
+    p.mirror.position.set(x, -(y + p.drop), .054); p.mirror.scale.set(across, -tall, 1); p.mirror.material.color.setScalar(p.known ? b * .5 : 0); p.mirror.material.side = T.DoubleSide;
+    p.sign.position.y = -h / 2 - edge - .15; p.sign.scale.set(1.12, .14, 1); p.sign.material.color.setScalar(.1 + b * .9);
+  }
+
+  let seen = true, lost = false;
+  const run = () => gl.setAnimationLoop(seen && !lost ? frame : null);
+  new IntersectionObserver(([e]) => { seen = e.isIntersecting; run(); }).observe(document.documentElement); // rest while scrolled away
+  gl.domElement.addEventListener('webglcontextlost', e => { e.preventDefault(); lost = true; run(); gl.domElement.remove(); flat('3D stopped working. Reload the page to try it again.'); caption(); });
+  fit(); run();
+}
+
+const T = await import('/three.js').catch(() => null);
+let gl = null;
+if (T) try { gl = new T.WebGLRenderer({ antialias: true }); } catch { /* no WebGL here */ }
+addEventListener('hashchange', listen);
+if (gl) solid(T, gl);
+else flat(T ? 'This browser cannot show 3D.' : 'The 3D room needs one more step: run "npm install" in the night-museum folder, then reload.');
+listen();
+</script>
+</html>

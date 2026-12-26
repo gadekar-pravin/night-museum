@@ -1,6 +1,6 @@
 # Night Museum: specification
 
-**Status:** approved on 26 December 2026 after three independent reviews. Build steps 1 to 3 passed; step 4 (the 3D room) is next. Facts marked *proven* were tested on 26 December 2026 in `../prototype` or a throwaway probe.
+**Status:** approved on 26 December 2026 after three independent reviews. Build steps 1 to 4 passed; step 5 (try to break it) is next. Facts marked *proven* were tested on 26 December 2026 in `../prototype` or a throwaway probe.
 
 ## 1. The idea
 
@@ -45,7 +45,7 @@ flowchart LR
 
 - The MCP server owns every rule. The agent and the page can only ask.
 - The Gemini key stays in `studio.py`. The MCP server is started without it.
-- Files: `museum_server.py` (tools), `museum_api.py` (museum search and pictures), `store.py` (files and validation), `layouts.py` and `page.css` (Prefab sections and their look), `studio.py` (web page), `agent.py` (loop), `approval.py` (signing one decision), `room.html` (3D).
+- Files: `museum_server.py` (tools), `museum_api.py` (museum search and pictures), `store.py` (files and validation), `layouts.py` and `page.css` (Prefab sections and their look), `studio.py` (web page), `agent.py` (loop), `approval.py` (signing one decision), `room.html` (3D) and `hang.js` (where each work hangs).
 - Python 3.12+ with `uv`, on macOS, Linux and Windows (file locks use `filelock`, not a Unix-only module); `fastmcp[apps]` 4.2, `prefab-ui` pinned to 0.22.0, `three` 0.170 from npm and served locally. No CDN is needed at run time.
 
 ## 3. Tools
@@ -145,7 +145,7 @@ Every write checks each new artwork id with the museum again, whether or not it 
 Everything except the 3D canvas is Prefab. *Proven:* a Prefab page can poll a live log, fill a `Slot` with a new layout and keep the 3D frame running through the change.
 
 - **Left:** a one-line box for a theme or a change (Enter sends it), six themes that start with one click, live tool log (tool, short arguments, result or error), stop button, the curator's closing words, a "Visitor: read-only" badge when it applies, list of saved exhibitions.
-- **Right:** approval card when needed, the wall with every work (the 3D room joins it in step 4), title, then the agent's sections. The sections are the result of the agent's own `show_exhibition` call. The page calls that tool itself only at the start, after a decision, after a click in the list, or when a run changed an exhibition and the agent forgot to show it.
+- **Right:** approval card when needed, the 3D room with every work and its controls, title, then the agent's sections. The sections are the result of the agent's own `show_exhibition` call. The page calls that tool itself only at the start, after a decision, after a click in the list, or when a run changed an exhibition and the agent forgot to show it.
 - The 3D room sits outside the `Slot`, so changing the layout never restarts it.
 - A request carries the version of the wall that you see. If another tab changed the wall, the request is refused and the page shows the new wall first.
 - The page asks for updates about once a second. It replaces the layout and the room when the exhibition id **or** its revision changes, or when the exhibition is deleted.
@@ -176,10 +176,12 @@ The agent sends up to 5 sections. Each has `kind`, `heading`, `work_ids` and `no
 ### The 3D room
 
 - Lights come up painting by painting. A swap drops the old work and lowers the new one (*proven*).
-- "Walk to it" moves the camera. "Show true relative size" compares works honestly. Works without a reliable size keep the normal size and are marked "size unknown".
-- Prefab state reaches the room through the address fragment, so no custom script is needed (*proven*). The fragment holds only the exhibition id, revision, focus and size switch. The room fetches the rest itself, and only when the id or revision changes.
+- A button for each work walks to it, and "Whole wall" steps back. A click on a painting, the arrow keys and Escape do the same inside the room. Walking to a work shows its title, date, place and size.
+- "True sizes" compares works honestly, next to a visitor 1.7 m tall. Works without a reliable size keep the normal size and are marked "size unknown" on the wall and on their button. A photo keeps its own shape inside the measured space.
+- `hang.js` decides where each work hangs and where the camera stands, so that every work is in view: one row, or up to three on a narrow screen.
+- Prefab state reaches the room through the address fragment, so no custom script is needed (*proven*). The fragment holds only the exhibition id, revision, focus, a click counter and the size switch. The counter lets the room notice a second click on the same button. The room fetches the rest itself, only when the id or revision changes, and hangs it only if it is the one that the page asked for.
 - If one picture is missing, a plain placeholder hangs in its place and the work stays listed.
-- If 3D fails, a message appears and every section still works. If the visitor prefers reduced motion, nothing drops or drifts.
+- If WebGL or the 3D library is missing, or 3D stops, a message says why, the paintings hang on a flat wall, and every section still works. True sizes are off there. If the visitor prefers reduced motion, nothing drops or drifts.
 
 ## 6. The agent
 
@@ -244,7 +246,7 @@ Validation errors from FastMCP name the wrong field (*proven*) but do not sugges
 | Deleting the exhibition on screen | The room goes dark and the list stays usable |
 | One damaged file among several | It is marked in the list; the others open normally |
 | No key, wrong key, no internet, no `npm install`, port in use | A clear message naming the fix; saved exhibitions still open |
-| No WebGL | Every section works without 3D |
+| No WebGL, or 3D stops later | The paintings hang on a flat wall and every section works |
 
 ## 9. Tests
 
@@ -258,6 +260,8 @@ Validation errors from FastMCP name the wrong field (*proven*) but do not sugges
 6. Every row in section 7 returns its advice.
 7. Each section kind builds; bad counts and unknown ids are refused; two different plans give different pages.
 8. Damaged files, failed saves, simultaneous clicks, two edits at once, and removal effects on sections.
+
+9. The room gets every work in order, goes dark after a deletion, and may be framed only by our page. Every work stays in view, unstretched and apart, for difficult walls and window shapes. Only a pressed button moves the visitor (these need Node and are skipped without it).
 
 **Agent tests with a scripted fake model:** step limit, repeated call, unknown tool, attempt to approve, rate limit, cancel, and no key in any log.
 
@@ -287,6 +291,8 @@ The second test prompt is: "Create an exhibition called *Moonlight* with five qu
    *Still weak:* the lights and pictures were not checked in Safari or Firefox. The second "different storm" proposal can be a calm picture again, because each run starts fresh and knows only the last decision.
 4. **3D room.** Moods, light-up, swap, true size.
    *Pass:* 8 works visible and not cut off, including a 4.3 m scroll, and a usable page without WebGL.
+   *Result, 26 December 2026: passed.* In the built-in browser (Chromium): all five moods, eight works at once, the 4.3 m scroll, a swap, a take-down, a deletion, true sizes with an unknown one, walking by button, click and keys, a missing picture, no WebGL, no 3D library, a 3D failure while running, reduced motion, and a width of 390 pixels. Two live runs: "Moonlight", then a swap that was approved. Two advisors reviewed the code. Fixed: the room froze if a work was taken down while the room was scrolled away, distant walls disappeared in fog, true sizes stretched photos slightly, the room could keep showing another tab's exhibition, and each swap left a picture in graphics memory. Logs: `logs/step4`.
+   *Still weak:* Safari, Firefox and slow computers were not checked. On a phone, true sizes make a long wall very small. The buttons do not show which work you are looking at. The drawing code itself has no automatic test; only the hanging, the page's requests and the server are tested.
 5. **Break it.** Every row in section 8, then an independent review.
    *Pass:* each row has a recorded result and no open failure.
 6. **Submit.** README with the tool list, saved logs, test output, screenshots, video.
@@ -307,7 +313,7 @@ The second test prompt is: "Create an exhibition called *Moonlight* with five qu
 |---|---|
 | Prefab page from an MCP tool, with working approval | Gemini choosing well for themes other than Monsoon and Moonlight |
 | Whole studio in Prefab with live log, swapped layouts and Gemini calling `show_exhibition` | A long session with many saved exhibitions |
-| 3D swap, true size, camera moves | 8 works in the 3D room; browsers other than Chrome |
+| 3D swap, true size, camera moves, 8 works at 60 frames a second on an M2 Max | The 3D room in Safari and Firefox, and on a slow computer |
 | Recovery after the MCP server is killed; a full run takes 40 to 90 seconds | Speed when Gemini is busy |
 | Hidden approval through request metadata; five section kinds as finished designs | How well the page works with a screen reader |
 | Enough paintings: monsoon 12, moonlight 25, storm 24, winter 74, krishna 137, all with dates and sizes in the records checked | Museum limits under heavy use |

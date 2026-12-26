@@ -69,3 +69,11 @@ def test_nothing_moves_before_play():
     assert page["state"]["playing"] is False
     moving = [line for line in layouts.CSS.splitlines() if ".nm-spark" in line and re.search(r"animation(-name)?:", line)]
     assert moving and all(".nm-moving" in line for line in moving)
+
+
+def test_the_owl_stands_where_the_curator_speaks(studio):
+    s, app = studio(says("x"))
+    owls = [n for n in nodes(web.shell(s.snapshot(), "t").to_json()["view"], "Image") if n["src"] == "/pictures/owl.jpg"]
+    assert len(owls) >= 3 and all(n["alt"] == "" for n in owls)  # the name is written beside it, so a screen reader should not hear it twice
+    with app as c:
+        assert c.get("/pictures/owl.jpg").headers["content-type"] == "image/jpeg"

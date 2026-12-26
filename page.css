@@ -208,6 +208,15 @@ html:has(.nm-zoom) { overflow: hidden; }
 .nm-studio .nm-dot { border-radius: 50%; }
 .nm-studio button[role=switch], .nm-studio button[role=switch] > * { border-radius: 99px; }
 .nm-themes { flex-wrap: wrap; }
+/* the curator's emblem */
+.nm-owl { position: relative; flex: none; width: 3.4rem; height: 3.4rem; }
+.nm-owl img { width: 100%; height: 100%; border-radius: 50%; border: 1px solid #d8b469; margin: 0; }
+.nm-host { width: 6.5rem; height: 6.5rem; }
+.nm-awake { width: 3.8rem; height: 3.8rem; }
+.nm-awake::after { content: ""; position: absolute; inset: -.35rem; border-radius: 50%; border: 3px solid #d8b46938; border-top-color: var(--lamp); animation: nm-turn 1.4s linear infinite; }  /* the ring turns while the curator works */
+@keyframes nm-turn { to { rotate: 360deg; } }
+.nm-speaker { display: flex; align-items: center; gap: .8rem; margin-bottom: .7rem; }
+.nm-speaker h2 { margin: 0; }
 .nm-themes button, .nm-saved button, .nm-working button, .nm-strip > button, .nm-walk button:not([role=switch]) { background: transparent; border: 1px solid #ffffff4d; color: #f1eee6; }
 .nm-themes button { height: 2.4rem; padding: 0 .95rem; }
 .nm-themes button:hover, .nm-saved button:hover, .nm-working button:hover, .nm-strip > button:hover { background: var(--lamp); color: var(--night); border-color: var(--lamp); }
@@ -482,4 +491,4 @@ html:has(.nm-zoom) { overflow: hidden; }
   .nm-approval { padding: 1.5rem 1.2rem 1.6rem; }
   .nm-rehearsal { gap: 0 1.1rem; }
 }
-@media (prefers-reduced-motion: reduce) { .nm-exhibition, .nm-hall, .nm-desk, .nm-strip, .nm-print, .nm-blank, .nm-question, .nm-mini, .nm-node, .nm-moving .nm-wire.nm-on > .nm-spark, .nm-working::after { transition: none; animation: none !important; } .nm-working::after { width: 100%; background: var(--lamp); } }
+@media (prefers-reduced-motion: reduce) { .nm-exhibition, .nm-hall, .nm-desk, .nm-strip, .nm-print, .nm-blank, .nm-question, .nm-mini, .nm-node, .nm-moving .nm-wire.nm-on > .nm-spark, .nm-working::after, .nm-awake::after { transition: none; animation: none !important; } .nm-working::after { width: 100%; background: var(--lamp); } }

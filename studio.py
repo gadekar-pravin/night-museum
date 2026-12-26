@@ -26,7 +26,7 @@ import uvicorn
 from dotenv import load_dotenv
 from prefab_ui.actions import Fetch, SetInterval, SetState
 from prefab_ui.app import PrefabApp
-from prefab_ui.components import (H1, H2, H3, Accordion, AccordionItem, Button, Div, Embed, Form, Image, Input, Loader, Link, Row, Slot, Small, Span, Svg, Switch, Text)
+from prefab_ui.components import (H1, H2, H3, Accordion, AccordionItem, Button, Div, Embed, Form, Image, Input, Link, Row, Slot, Small, Span, Svg, Switch, Text)
 from prefab_ui.components.control_flow import Else, ForEach, If
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -484,6 +484,12 @@ def asking(prompt: str) -> list:
 FILLED = "show || now.asked || now.saved.length > 0"  # there is something to put in the panel
 
 
+def owl(css_class: str = "") -> None:
+    """The curator's emblem. It stands wherever the curator speaks or works; its name is always written beside it or in the text."""
+    with Div(css_class=f"nm-owl {css_class}"):
+        Image(src="/pictures/owl.jpg", alt="")
+
+
 def request_form() -> None:
     with Form(gap=2, on_submit=asking("{{ prompt }}"), css_class="nm-form"):
         Input(name="prompt", max_length=agent.MAX_PROMPT, aria_label="A theme, or a change to this exhibition", placeholder="{{ show ? 'A new theme, or a change' : 'A theme, a mood, a season' }}")
@@ -502,7 +508,7 @@ def bulletin(up_close: bool = False) -> None:
     with Div(css_class="nm-now"):
         with If("now.running"):
             with Div(css_class="nm-working"):
-                Loader(size="lg")
+                owl("nm-awake")
                 with Div(css_class="nm-doing"):
                     Text("{{ now.status }}", css_class="nm-status")
                     with If("choice"):
@@ -562,7 +568,9 @@ def desk() -> None:
             request_form()
         with If("now.answer"):
             with Div(css_class="nm-said"):
-                H2("The curator")
+                with Div(css_class="nm-speaker"):
+                    owl()
+                    H2("The curator")
                 Text("{{ now.answer }}")
         with If("!now.running && show"):
             with Div():
@@ -669,6 +677,7 @@ def hall() -> None:
         Embed(url="/room#id={{ show ? show.id : '' }}&rev={{ show ? show.revision : 0 }}&real={{ real }}&focus={{ focus }}&step={{ step }}", aria_label="The gallery in 3D", css_class="nm-room")
         with If("!show && !now.running"):
             with Div(css_class="nm-dark"):
+                owl("nm-host")
                 H1("What should the museum show tonight?")
                 Text("Name a theme. An AI curator searches the open collection of the Cleveland Museum of Art, hangs five or six paintings and writes their labels.", css_class="nm-lead")
                 request_form()

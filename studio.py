@@ -37,11 +37,13 @@ from starlette.routing import Route
 import agent
 import approval
 import layouts
+from layouts import send, take
 
 HERE = Path(__file__).parent
 THREE = HERE / "node_modules" / "three" / "build" / "three.module.min.js"
 EXAMPLES = ["Monsoon", "Moonlight", "Winter", "Longing", "Love", "Solitude"]
-DOING = {"search_art": "Searching the museum", "list_exhibitions": "Looking at the saved exhibitions", "get_exhibition": "Reading the exhibition", "show_exhibition": "Opening the exhibition",
+CHOICE_SECONDS = 120  # how long the curator waits for a pick
+DOING = {"ask_user": "Preparing a question for you", "search_art": "Searching the museum", "list_exhibitions": "Looking at the saved exhibitions", "get_exhibition": "Reading the exhibition", "show_exhibition": "Opening the exhibition",
          "create_exhibition": "Hanging the paintings", "update_exhibition": "Changing the exhibition", "swap_work": "Preparing a swap for you", "remove_work": "Preparing a change for you", "delete_exhibition": "Preparing a deletion for you"}
 NO_PICTURE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3 4" width="90" height="120"><rect width="3" height="4" fill="#8885"/></svg>'
 
@@ -132,6 +134,8 @@ def brief(tool: str, ok: bool, result: str) -> str:
     """One readable line for the log on the page. The full result is in the log file."""
     if not ok:
         return result[:400]
+    if tool == "ask_user":
+        return result.split(". ")[0].replace("The user", "You") + "."
     try:
         r = json.loads(result)
     except ValueError:
@@ -160,6 +164,7 @@ class Studio:
         self.saved, self.show, self.stage, self.version, self.unseen, self.clock = [], None, None, int(time.time() * 1000), None, 0
         self.found, self.prints, self.tried, self.began, self.spent = [], {}, set(), 0.0, 0  # what the searches of this run brought up, their small pictures, and the time it took
         self.large, self.reading, self.two = {}, set(), asyncio.Semaphore(2)  # large pictures of works that someone looked at closely, and the ones on their way
+        self.question, self.picked_one, self.until = None, None, 0.0  # the curator's open question as the server's page, the pick it waits for, and when it stops waiting
         self.counts = self.counted = 0  # the last list asked for, and the last one shown
         self.picked = self.fresh = 0.0  # when the call started that chose this exhibition, and the one that last read it
         self.changed, self.decided = {}, False  # when each exhibition last changed, and to which revision; whether the user decided during this run
@@ -289,7 +294,7 @@ class Studio:
             context = agent.on_screen(ex, self.last_decision)
             self.unseen = None
             log = agent.RunLog(self.logs, self.hide, self.heard)
-            answer = re.sub(r"\*+", "", await agent.run_agent(self.museum, self.model, prompt, log, context, self.stop))
+            answer = re.sub(r"\*+", "", await agent.run_agent(self.museum, self.model, prompt, log, context, self.stop, self.put))
             self.answer = f"You decided about a change while the curator was working, so these words may be out of date: {answer}" if self.decided else answer
             if self.unseen:  # the curator changed something but did not open it
                 await self.open(self.unseen)
@@ -302,6 +307,28 @@ class Studio:
             await self.settle()
             self.spent = round(time.monotonic() - self.began)
             self.notice = self.notice.replace(BUSY, "").strip()  # no longer true
+
+    async def put(self, page: dict) -> int | None:
+        """Show the curator's question and wait for a pick. None means that the user left it to the curator, or did not answer in time."""
+        self.question, self.picked_one, self.until = page, asyncio.get_running_loop().create_future(), time.monotonic() + CHOICE_SECONDS
+        self.status = "The curator asks you something"
+        try:
+            return await asyncio.wait_for(self.picked_one, CHOICE_SECONDS)
+        except TimeoutError:
+            return None
+        finally:
+            self.question = None
+
+    def choose(self, choice_id, pick) -> None:
+        """A click on the question. It counts only for the question that is open now, and only once."""
+        choice = self.question["state"]["choice"] if self.question else {}
+        if not choice or choice_id != choice["id"] or self.picked_one.done() or self.stop.is_set():
+            self.notice = "That question is no longer open, so your pick was not used."
+        elif type(pick) is not int or pick not in [0, *(o["id"] for o in choice["options"])]:
+            self.notice = "That click did not say which painting. Try again."
+        else:
+            self.picked_one.set_result(pick or None)
+            self.question, self.status = None, "Thinking about your pick" if pick else "Choosing"
 
     def heard(self, e: dict) -> None:
         """Turn log events into lines on the page."""
@@ -338,7 +365,8 @@ class Studio:
         """Fetch the small pictures during a run, one after another. The browser never waits for them, so they cannot hold up Stop.
         They use the museum connection only while it is there, and never start, close or retry it: that is the curator's."""
         while True:
-            work, client = next((w for search in self.found for w in search["works"] if w["id"] not in self.tried), None), self.museum.client
+            offered = self.question["state"]["choice"]["options"] if self.question else []  # first, because the user waits for these
+            work, client = next((w for w in [*offered, *(w for search in self.found for w in search["works"])] if w["id"] not in self.tried), None), self.museum.client
             if not work or not client:
                 await asyncio.sleep(0.2)
                 continue
@@ -346,7 +374,6 @@ class Studio:
             with contextlib.suppress(Exception):
                 [picture] = await asyncio.wait_for(client.read_resource(f"museum://preview/{work['id']}"), 40)
                 self.prints[work["id"]] = base64.b64decode(picture.blob)
-                work["image"] += "?ready"  # a new address, so the page asks again
 
     def hangs(self, i: int) -> bool:
         return bool(self.show and any(w["id"] == i for w in self.show["wall"]))
@@ -419,8 +446,11 @@ class Studio:
         elsewhere = next((e for e in self.saved if e.get("waiting") and not (self.show and self.show["id"] == e["id"])), None)
         now = {"waiting": elsewhere, "found": self.found if self.running else [], "effort": f"{calls} tool {'call' if calls == 1 else 'calls'}, {spent} {'second' if spent == 1 else 'seconds'}", "seq": self.clock, "version": self.version, "running": self.running, "status": self.status, "asked": self.asked, "events": self.events,
                "answer": self.answer, "notice": self.notice, "saved": self.saved, "visitor": self.visitor}
-        fresh = seen != self.version
-        return {"now": now, "fresh": fresh} | ({"show": self.show, "stage": self.stage} if fresh else {})
+        fresh, ready = seen != self.version, lambda w: w | {"image": f"/found/{w['id']}.jpg" + ("?ready" if w["id"] in self.prints else "")}  # a new address, so the page asks again
+        now["found"] = [search | {"works": [ready(w) for w in search["works"]]} for search in now["found"]]
+        choice = self.question and self.question["state"]["choice"]
+        choice = choice and choice | {"options": [ready(o) for o in choice["options"]], "left": max(0, round(self.until - time.monotonic()))}
+        return {"now": now, "choice": choice, "question": self.question and self.question["view"], "fresh": fresh} | ({"show": self.show, "stage": self.stage} if fresh else {})
 
     async def shut(self) -> None:
         self.stop.set()
@@ -434,18 +464,6 @@ class Studio:
 
 
 # ---------- the page ----------
-def take() -> list:
-    """Put a server answer into the page state. An answer that is older than what is shown changes nothing."""
-    newer = "$result.now.seq > now.seq"
-    return [SetState("show", f"{{{{ $result.fresh && {newer} ? $result.show : show }}}}"), SetState("stage", f"{{{{ $result.fresh && {newer} ? $result.stage : stage }}}}"),
-            SetState("now", f"{{{{ {newer} ? $result.now : now }}}}"), SetState("lost", False)]
-
-
-def send(path: str, then: list | None = None, **body) -> list:
-    return [SetState("busy", True), Fetch.post(path, headers={"X-Page-Token": "{{ page_token }}"}, body=body, on_success=[*take(), *(then or []), SetState("busy", False), SetState("stale", False), SetState("read", "")],
-                                               on_error=[SetState("busy", False), SetState("stale", True)])]
-
-
 def asking(prompt: str) -> list:
     """A notice in the answer means that the request was not accepted, so the typed words stay."""
     return send("/ui/ask", [SetState("prompt", "{{ $result.now.notice ? prompt : '' }}")], prompt=prompt, seen="{{ now.version }}")
@@ -475,6 +493,11 @@ def bulletin(up_close: bool = False) -> None:
                 Loader(size="lg")
                 with Div(css_class="nm-doing"):
                     Text("{{ now.status }}", css_class="nm-status")
+                    with If("choice"):
+                        if up_close:
+                            Text("Close this painting to answer.")
+                        else:
+                            Link("Show the question", href="#question", target="_self")
                     Text("{{ now.effort }}. Most requests take one to two minutes.", css_class="nm-dim")
                 Button("Stop", variant="outline", on_click=send("/ui/stop"))
         notices(up_close)
@@ -662,7 +685,7 @@ def step_to(work: str) -> list:
 
 
 def shell(first: dict, page_token: str) -> PrefabApp:
-    state = {"now": first["now"], "show": first["show"], "stage": first["stage"], "prompt": "", "panel": True, "real": False, "focus": "", "step": 0, "zoom": "", "told": "", "busy": False, "lost": False, "stale": False, "read": "", "page_token": page_token}
+    state = {"now": first["now"], "show": first["show"], "stage": first["stage"], "choice": first.get("choice"), "question": first.get("question"), "prompt": "", "panel": True, "real": False, "focus": "", "step": 0, "zoom": "", "told": "", "busy": False, "lost": False, "stale": False, "read": "", "page_token": page_token}
     look = SetInterval(1000, while_="{{ true }}", on_tick=Fetch.get("/ui/now?seen={{ now.version }}&zoom={{ zoom }}", on_success=[*take(), SetState("zoom", "{{ $result.gone && $result.gone == zoom ? '' : zoom }}")], on_error=SetState("lost", True)))
     with PrefabApp(title="Night Museum", mode="dark", state=state, css=[layouts.CSS], on_mount=look) as app:
         with Div(css_class="nm-studio"):
@@ -672,6 +695,9 @@ def shell(first: dict, page_token: str) -> PrefabApp:
                 strip()
             bulletin()
             with Div(css_class="nm-main"):
+                with If("question"):
+                    Svg('<svg xmlns="http://www.w3.org/2000/svg" id="question" width="1" height="1"></svg>', width="1px", height="1px")
+                    Slot("question")
                 approval_card()
                 hall()
                 Slot("stage")
@@ -710,7 +736,7 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
     async def stop(body):
         if studio.running:
             studio.stop.set()
-            studio.status = "Stopping"
+            studio.status, studio.question = "Stopping", None
 
     async def open_one(body):
         await studio.open(str(body.get("exhibition_id")))
@@ -722,6 +748,9 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
             await studio.decide(card, body["decision"])
         else:
             studio.notice = "That click did not say what to decide. Nothing was changed. Reload the page and try again."
+
+    async def choose(body):
+        studio.choose(body.get("choice_id"), body.get("pick"))
 
     async def home(request):
         html = shell(studio.snapshot(), token).html(renderer_mode="bundled")
@@ -778,7 +807,7 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
     return Starlette(
         routes=[Route("/", home), Route("/ui/now", now), Route("/img/{id}.jpg", image), Route("/found/{id}.jpg", considered), Route("/large/{id}.jpg", large), Route("/fonts/{name}.woff2", font),
                 Route("/ui/room", room), Route("/room", own("room.html", "text/html")), Route("/hang.js", own("hang.js", "text/javascript")), Route("/zoom", own("zoom.html", "text/html")), Route("/zoom.js", own("zoom.js", "text/javascript")), Route("/three.js", library),
-                *(Route(f"/ui/{name}", guarded(f), methods=["POST"]) for name, f in (("ask", ask), ("stop", stop), ("open", open_one), ("decide", decide)))],
+                *(Route(f"/ui/{name}", guarded(f), methods=["POST"]) for name, f in (("ask", ask), ("stop", stop), ("open", open_one), ("decide", decide), ("choose", choose)))],
         middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])], lifespan=lifespan)
 
 

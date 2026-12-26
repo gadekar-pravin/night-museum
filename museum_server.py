@@ -95,6 +95,12 @@ class SectionText(BaseModel):
     note: str = Field(default="", max_length=200)
 
 
+class OptionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int = Field(ge=1, le=10**9, description="An artwork id from search_art")
+    effect: str = Field(min_length=1, max_length=90, description="What this pick would do for the exhibition, based only on the museum's text")
+
+
 ExhibitionId = Annotated[str, Field(max_length=60, description="An id from list_exhibitions")]
 Revision = Annotated[int, Field(ge=1, description="The revision you just read with get_exhibition")]
 Reason = Annotated[str, Field(min_length=1, max_length=200, description="Why, in one sentence for the user, based on the museum's text")]
@@ -295,6 +301,24 @@ def show_exhibition(exhibition_id: ExhibitionId) -> ToolResult:
     page = layouts.build(ex, card(ex) if ex["change"] else None)
     waiting = f" The page also asks the user to decide on the waiting {ex['change']['action']}." if ex["change"] else ""
     return ToolResult(content=f"The user now sees '{ex['title']}' at revision {ex['revision']}: {', '.join(s['kind'] for s in ex['sections'])}.{waiting}", structured_content=page)
+
+
+@mcp.tool(annotations=READ, app=True, meta={"asks_user": True})  # the mark tells our agent loop to wait for the pick
+def ask_user(
+    question: Annotated[str, Field(min_length=1, max_length=90, description="One short question, such as 'Which painting should open the exhibition?'")],
+    options: Annotated[list[OptionInput], Field(min_length=2, max_length=4, description="2 to 4 paintings that search_art found, all good but clearly different")],
+) -> ToolResult:
+    """Put a question on the user's page: they see the paintings and pick one. Use it before you save, and only when the answer changes what you make. It saves nothing. Call it alone, because the next step depends on the answer."""
+    if SCOPES != CURATOR:
+        raise ToolError("Nobody was asked: this visitor connection can only read, so a pick could not be used. Do not ask again. Tell the user that changes need curator mode.")
+    asked, found = clean(question, 90), museum_api.PREVIEWS
+    ids = [o.id for o in options]
+    problems = ([] if asked else ["the question is blank"]) + [f"painting {i} is offered twice" for i in dict.fromkeys(ids) if ids.count(i) > 1]
+    problems += [f"no recent search found painting {i}" for i in dict.fromkeys(ids) if i not in found]
+    if problems:
+        raise ToolError("Nobody was asked. " + "; ".join(problems) + ". Offer different paintings from search_art, then call ask_user again.")
+    choice = {"id": secrets.token_hex(8), "question": asked, "options": [layouts.option(found[o.id], clean(o.effect, 90)) for o in options]}
+    return ToolResult(content="The question is on the user's page. Nothing is decided yet. If this result does not name their pick, stop here and wait for their next message.", structured_content=layouts.question(choice))
 
 
 @mcp.tool(annotations=WRITE)

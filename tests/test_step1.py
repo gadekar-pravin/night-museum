@@ -34,6 +34,7 @@ def test_tool_contract():
         "list_exhibitions": ([], read),
         "get_exhibition": (["exhibition_id"], read),
         "show_exhibition": (["exhibition_id"], read),
+        "ask_user": (["options", "question"], read),
         "create_exhibition": (["mood", "title", "works"], write),
         "update_exhibition": (["base_revision", "exhibition_id"], write),
         "swap_work": (["add_id", "base_revision", "exhibition_id", "label", "reason", "remove_id"], down),

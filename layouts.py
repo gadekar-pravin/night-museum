@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from prefab_ui.actions import SetState
+from prefab_ui.actions import Fetch, SetState
 from prefab_ui.app import PrefabApp
 from prefab_ui.components import (H1, H2, H3, Accordion, AccordionItem, Button, Carousel, Column, Div, HoverCard, Image, Metric, Small, Span, Svg, Text)
 from prefab_ui.components.charts import AreaChart, ChartSeries
@@ -179,6 +179,48 @@ def spotlight(ids: list[int], works: dict, n: int) -> None:
 
 
 BUILD = {"journey": journey, "face_to_face": face_to_face, "timeline": timeline, "colour_story": colour_story, "spotlight": spotlight}
+
+
+# ---------- talking to the studio ----------
+def take() -> list:
+    """Put a server answer into the page state. An answer that is older than what is shown changes nothing."""
+    newer = "$result.now.seq > now.seq"
+    return [SetState("show", f"{{{{ $result.fresh && {newer} ? $result.show : show }}}}"), SetState("stage", f"{{{{ $result.fresh && {newer} ? $result.stage : stage }}}}"),
+            SetState("choice", f"{{{{ {newer} ? $result.choice : choice }}}}"), SetState("question", f"{{{{ {newer} ? $result.question : question }}}}"),
+            SetState("now", f"{{{{ {newer} ? $result.now : now }}}}"), SetState("lost", False)]
+
+
+def send(path: str, then: list | None = None, **body) -> list:
+    return [SetState("busy", True), Fetch.post(path, headers={"X-Page-Token": "{{ page_token }}"}, body=body, on_success=[*take(), *(then or []), SetState("busy", False), SetState("stale", False), SetState("read", "")],
+                                               on_error=[SetState("busy", False), SetState("stale", True)])]
+
+
+# ---------- a question from the curator ----------
+def option(w: dict, effect: str) -> dict:
+    """One painting to pick from. The facts are the museum's; only the effect is the curator's."""
+    return {"id": w["id"], "title": w["title"], "line": f"{w['date']}, {w['culture']}", "effect": effect, "image": f"/found/{w['id']}.jpg", "aspect": w["aspect"] or 1.0}
+
+
+def question(choice: dict) -> PrefabApp:
+    """The curator's question, with the paintings to pick from. Like the exhibition page, it is made here and shown by the studio."""
+    with PrefabApp(title="Night Museum", mode="dark", state={"choice": choice}, css=[CSS]) as app:
+        with Div(css_class="nm-question"):
+            H2("{{ choice.question }}")
+            with Div(css_class=f"nm-options nm-of-{len(choice['options'])}"):
+                for n, o in enumerate(choice["options"]):
+                    part = lambda field: f"{{{{ choice.options.{n}.{field} }}}}"
+                    with Div(css_class="nm-option", style={"--shape": f"{min(max(o['aspect'], 0.25), 2.4):.4f}"}):
+                        with Div(css_class="nm-frame"):
+                            Image(src=part("image"), alt=part("title"), css_class="nm-picture")
+                        with Div(css_class="nm-placard"):
+                            H3(part("title"), css_class="nm-name")
+                            Text(part("line"), css_class="nm-facts")
+                            Text(part("effect"), css_class="nm-label")
+                            Button("Pick this one", css_class="nm-pick", disabled="{{ busy }}", aria_label=f"Pick {part('title')}", on_click=send("/ui/choose", choice_id="{{ choice.id }}", pick=part("id")))
+            with Div(css_class="nm-leave"):
+                Button("Let the curator choose", variant="outline", disabled="{{ busy }}", on_click=send("/ui/choose", choice_id="{{ choice.id }}", pick=0))
+                Text("If you do not pick, the curator will choose in {{ choice.left }} seconds.", css_class="nm-dim")
+    return app
 
 
 # ---------- the whole page ----------

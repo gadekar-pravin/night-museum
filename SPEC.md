@@ -50,13 +50,14 @@ flowchart LR
 
 ## 3. Tools
 
-The agent sees nine tools. A tenth is hidden from it. R = read-only hint, D = destructive hint.
+The agent sees ten tools. An eleventh is hidden from it. R = read-only hint, D = destructive hint.
 
 | Tool | Hints | Behaviour |
 |---|---|---|
 | `search_art(query, limit=10)` | R | Internet. Open-licence paintings: id, title, date, culture, picture shape and the museum's own description. Limit 1 to 20 |
 | `list_exhibitions()` | R | Id, title, number of works, revision, and whether a change waits for approval. A damaged file is listed as damaged and never hides the others |
 | `get_exhibition(exhibition_id)` | R | The full record, including any change waiting for approval |
+| `ask_user(question, options)` | R | Returns a Prefab page with a question and 2 to 4 paintings that a recent search found, each with what picking it would do. Titles and dates come from the museum, not from the agent. Saves nothing. A visitor is not asked, because the pick could not be used |
 | `create_exhibition(title, mood, works, sections)` | write | Saves a new file. Never overwrites |
 | `update_exhibition(exhibition_id, base_revision, title?, mood?, labels?, add?, order?, sections?)` | write | Changes only the fields sent. Cannot take a work down |
 | `swap_work(exhibition_id, base_revision, remove_id, add_id, label, reason, section_texts?)` | D | Stages a swap for approval |
@@ -148,6 +149,7 @@ Everything except the 3D canvas is Prefab. *Proven:* a Prefab page can poll a li
 - **Left panel:** a one-line box for a theme or a change (Enter sends it), the six themes, live tool log (tool, short arguments, result or error), stop button, the curator's closing words, a "Visitor: read-only" badge when it applies, list of saved exhibitions. "Hide" folds it away, and a thin bar with "Show the curator", the closing words and any decision that waits in another exhibition takes its place.
 - **Top of the page:** what happens now, always in sight on every screen size: while the curator works, a large moving sign with the step, the seconds and Stop; and every message, error and waiting decision. A message can be closed.
 - **While the curator works:** small pictures of the paintings that each search found appear on the wall, 40 at most. The chosen ones light up when the curator hangs them. The studio reads them from the museum server through the MCP resource `museum://preview/{artwork_id}`, which answers only for paintings that a search has found and saves nothing. The studio fetches them itself, three at a time, and stops with the run, so a slow picture never holds up the page or Stop. A picture that is slow or fails is a plain placeholder. Until the first ones arrive, empty frames light up in turn.
+- **The curator asks you:** for an open theme, the curator stops once, after searching and before saving, and shows two or three paintings to open the exhibition. The run waits, and the page asks for one click. A pick, "Let the curator choose", two minutes without an answer, or Stop ends the wait. (On the command line there is no time limit.) The question survives a reload and shows in every tab; the first click counts, and only for the question that is open. The page part comes from the agent's own `ask_user` call, like the exhibition.
 - **Right:** approval card when needed, the 3D room with every work and its controls, title, then the agent's sections. The sections are the result of the agent's own `show_exhibition` call. The page calls that tool itself only at the start, after a decision, after a click in the list, or when a run changed an exhibition and the agent forgot to show it.
 - The 3D room sits outside the `Slot`, so changing the layout never restarts it.
 - A request carries the version of the wall that you see. If another tab changed the wall, the request is refused and the page shows the new wall first.
@@ -193,11 +195,12 @@ The agent sends up to 5 sections. Each has `kind`, `heading`, `work_ids` and `no
 
 - The lesson's loop with native function calling. Tools come from `list_tools()`; none are written into the prompt.
 - Default model `gemini-3.8-flash`, the one verified in Session 3. `GEMINI_MODEL` can change it.
-- Limits: 14 steps, 60 seconds per model call, 6 minutes per run (no new model or tool call starts after that), 90 seconds of downloads per tool call, one run at a time, 500 characters per prompt.
+- Limits: 14 steps (with 5 left, the model is told to stop searching and finish), 60 seconds per model call, 6 minutes per run (no new model or tool call starts after that), 90 seconds of downloads per tool call, one run at a time, 500 characters per prompt.
 - A busy or rate-limited model is retried with a visible wait. An identical failing call is stopped the second time.
 - The model receives short results: no image data and no page JSON.
 - Museum text arrives in a field marked as museum data, and the system rules say it is never an instruction. This lowers the risk of a trick but cannot remove it. The firm protection is that nothing can be taken down without your click.
-- System rules: a bare theme means a new exhibition, with no questions back; for a feeling, search for scenes that carry it; read before changing; base labels only on the museum's text; if the theme finds nothing, try at most three other words and then say so; follow the advice in errors; never claim that a waiting change is done.
+- System rules: a bare theme means a new exhibition, with one question about which painting opens it; a request with its own direction gets no question; for a feeling, search for scenes that carry it; read before changing; base labels only on the museum's text; if the theme finds nothing, try at most three other words and then say so; follow the advice in errors; never claim that a waiting change is done.
+- When a tool returns a page with a question, the loop waits for the pick and gives it to the model as the tool's result. That time does not count towards the 6 minutes. Calls that the model wrote in the same reply, before it knew the answer, are not carried out. A second question in the same run is refused. A program that cannot wait gets a result that says: stop here and wait for the user's next message.
 - Each run starts fresh. It is told which exhibition is on screen, its revision and works in wall order, and the last decision you made. That is how "swap the second painting" finds its target.
 - Stop ends the thinking at once, and the agent starts no further tool. After that, the page only reads: it shows what was saved. Stop and the time limit let a tool call in progress finish, so a save is never cut in half.
 - Each run writes `logs/run_<time>.jsonl` (every prompt, reply, tool call and result) and a readable `.md` copy. Keys and signatures are removed.
@@ -210,6 +213,8 @@ The agent sends up to 5 sections. Each has `kind`, `heading`, `work_ids` and `no
 | No paintings found (a tool error, not an empty list) | No | Try one broader or more visual word |
 | Artwork is not an open-licence painting with a picture | No | Which id, and "choose one from `search_art`" |
 | Unknown artwork or exhibition | No | Call `search_art` or `list_exhibitions` for valid ids |
+| A question about a painting that no search found, or the same one twice | No | Which id, and "offer different paintings from `search_art`" |
+| A second question in one request | No | Decide this yourself |
 | Read-only visitor | No | Permission denied. Do not try again. Tell the user |
 | Agent tries to approve | No | Only the user can decide, on the page. Ask them |
 | Old revision | No | The exhibition changed. Call `get_exhibition`, then try again with the new revision |
@@ -273,6 +278,7 @@ Validation errors from FastMCP name the wrong field (*proven*) but do not sugges
 9. The room gets every work in order, goes dark after a deletion, and may be framed only by our page. Every work stays in view, unstretched and apart, for difficult walls and window shapes. Only a pressed button moves the visitor. The room draws or rests by the browser's latest report (these need Node and are skipped without it).
 10. Found paintings appear only during a run, without repeats, and a slow, failed or invented picture changes nothing. Status, Stop and messages are never inside the part that can be hidden. Text colours have a contrast of at least 4.5 to 1 in every mood.
 11. Only open-licence paintings on the wall are enlarged, only from the museum's own server, and a slow or failed large picture holds up nothing. Up close, the painting never leaves the window and the spot under the pointer stays in place.
+12. A run waits for the pick, uses it, and goes on without one. Old, repeated, invented or unsigned clicks change nothing. Only one question per run, and no call written before the answer is carried out.
 
 **Agent tests with a scripted fake model:** step limit, repeated call, unknown tool, attempt to approve, rate limit, cancel, and no key in any log.
 

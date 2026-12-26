@@ -223,6 +223,27 @@ html:has(.nm-zoom) { overflow: hidden; }
 .nm-saved > div { min-width: 0; overflow-wrap: anywhere; }
 
 /* the approval card: a large placard, and the only light in the room */
+/* the curator's question: the paintings hang in the dark, each with its card, and wait for one click */
+.nm-main > svg { position: absolute; }
+.nm-question { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; overflow-wrap: anywhere; gap: .6rem; padding: clamp(1.4rem, 4vh, 3rem) 2.5rem 2.4rem; text-align: center; color: #eceaf4; background: radial-gradient(70rem 30rem at 50% 45%, color-mix(in srgb, var(--lamp) 24%, var(--night)), var(--night) 78%); animation: nm-arrive .7s ease-out backwards; }
+.nm-question h2 { font-family: var(--display); font-weight: 500; font-size: clamp(2rem, 3.4vw, 3.2rem); line-height: 1.05; max-width: 34ch; margin: 0 0 .8rem; padding: 0; border: 0; text-wrap: balance; }
+.nm-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(var(--least, 14rem), 100%), 1fr)); column-gap: 2.2rem; width: 100%; max-width: 72rem; }
+.nm-option { position: relative; display: grid; grid-row: span 2; grid-template-rows: subgrid; row-gap: 0; justify-items: center; margin-bottom: 1.4rem; }  /* subgrid: the frames stand on one line and the cards are equally high */
+.nm-options.nm-of-2 { max-width: 48rem; }
+.nm-options.nm-of-4 { --least: 11.5rem; max-width: 84rem; column-gap: 1.6rem; }
+.nm-option .nm-frame { --tall: min(17rem, 30vh); --rim: .95rem; align-self: end; margin: .95rem .95rem 1.6rem; transition: filter .3s; }
+.nm-option .nm-placard { flex: none; width: 100%; max-width: none; display: flex; flex-direction: column; text-align: left; }
+/* the card is not positioned here, so that the button's area can cover the painting too; the ruled border is an outline instead */
+.nm-option .nm-placard { position: static; outline: 4px double #94744399; outline-offset: -.75rem; }
+.nm-option .nm-placard::before { content: none; }
+.nm-option .nm-name { font-size: 1.5rem; }
+.nm-option .nm-label { font-size: 1.05rem; padding-bottom: 1rem; }
+.nm-pick { position: static; margin-top: auto; flex: none; min-height: 2.9rem; border-radius: 2px; background: var(--print); color: var(--paper); font-weight: 600; font-size: 1rem; }
+.nm-pick::after { content: ""; position: absolute; inset: 0; }  /* the whole painting and its card are one target */
+.nm-options:has(.nm-option:hover) .nm-option:not(:hover) .nm-frame { filter: brightness(.55); }
+.nm-leave { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .6rem 1.4rem; }
+.nm-leave button { background: transparent; border: 1px solid #ffffff4d; color: #f1eee6; }
+.nm-leave .nm-dim { color: #d6d4dc; font-variant-numeric: tabular-nums; }
 .nm-decision { position: relative; background: radial-gradient(closest-side, color-mix(in srgb, var(--brass) 26%, var(--night)), var(--night)); padding: 3.5rem 2rem; }
 .nm-decision > :first-child { position: absolute; top: 0; }
 .nm-approval { --foreground: var(--print); max-width: 58rem; margin: 0 auto; background: var(--paper); color: var(--print); border-top: .5rem solid var(--brass); padding: 2.4rem 2.8rem 2.6rem; box-shadow: 0 1rem 4rem #000a; }
@@ -268,6 +289,8 @@ html:has(.nm-zoom) { overflow: hidden; }
   .nm-frame { --tall: 62vh !important; --rim: .95rem; }
   .nm-spot .nm-frame { order: 0; }
   .nm-shelf .nm-frame { --tall: 18rem !important; }
+  .nm-question { padding: 1.4rem 1.2rem 2rem; }
+  .nm-option .nm-frame { --tall: 34vh !important; }
   .nm-dot, .nm-dot:hover { width: 1.7rem; height: 1.7rem; border-width: 2px; }
   .nm-peek { --tall: 11rem !important; }
   .nm-thumb { --tall: 9rem !important; }

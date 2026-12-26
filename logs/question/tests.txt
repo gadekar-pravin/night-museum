@@ -1,0 +1,4 @@
+uv run pytest -q (run in three parts at the same time)
+131 passed in 8.19s
+267 passed in 14.40s
+62 passed in 15.67s

@@ -27,7 +27,7 @@ MAX_IMAGE_BYTES = 12_000_000
 MAX_PIXELS = 60_000_000
 TRIES = 3
 ABOUT = 700  # the curator reads the same museum text that visitors see, so labels cannot miss its end
-PREVIEWS: dict[int, str] = {}  # where the small pictures of recent search results are
+PREVIEWS: dict[int, dict] = {}  # what recent searches found: the facts, the shape and where the small picture is
 TOTAL_SECONDS = 90  # for all downloads of one tool call; the agent waits longer than this
 
 
@@ -147,17 +147,22 @@ def ours(url) -> bool:
         return False
 
 
-def shape(a: dict) -> str:
-    """What the picture looks like on a wall, so the curator can pair works that sit well together."""
+def ratio(a: dict) -> float | None:
+    """Width divided by height, as the museum gives them."""
     web = web_picture(a)
     try:
         width, height = float(web["width"]), float(web["height"])
-        ratio = width / height if width > 0 and height > 0 else None
+        return width / height if 0 < width < 1e6 and 0 < height < 1e6 else None
     except (KeyError, TypeError, ValueError):
-        ratio = None
-    if ratio is None:
+        return None
+
+
+def shape(a: dict) -> str:
+    """What the picture looks like on a wall, so the curator can pair works that sit well together."""
+    r = ratio(a)
+    if r is None:
         return "unknown"
-    return "long thin strip" if ratio > 3 or ratio < 1 / 3 else "wide" if ratio > 1.15 else "tall" if ratio < 0.87 else "square"
+    return "long thin strip" if r > 3 or r < 1 / 3 else "wide" if r > 1.15 else "tall" if r < 0.87 else "square"
 
 
 def search(query: str, limit: int) -> dict:
@@ -165,7 +170,7 @@ def search(query: str, limit: int) -> dict:
     for a in d["data"]:
         if can_hang(a):
             PREVIEWS.pop(a["id"], None)
-            PREVIEWS[a["id"]] = web_picture(a)["url"]
+            PREVIEWS[a["id"]] = facts(a) | {"aspect": ratio(a), "url": web_picture(a)["url"]}
     for old in list(PREVIEWS)[:-200]:
         del PREVIEWS[old]
     works = [facts(a) | {"artist": artist(a), "shape": shape(a), "about": clean(a.get("description"), ABOUT) or "The museum gives no description."} for a in d["data"] if can_hang(a)]
@@ -244,7 +249,7 @@ def preview(artwork_id: int) -> bytes:
     """A small picture of a work that a search just found. Nothing is saved."""
     if artwork_id not in PREVIEWS:
         raise ToolError(f"No recent search found artwork {artwork_id}. Call search_art first.")
-    return shrunk(PREVIEWS[artwork_id], (720, 300), artwork_id, 10_000_000)  # several are made while the curator works, so each may use only a little memory
+    return shrunk(PREVIEWS[artwork_id]["url"], (900, 480), artwork_id, 10_000_000)  # several are made while the curator works, so each may use only a little memory
 
 
 def large(artwork_id: int) -> bytes:

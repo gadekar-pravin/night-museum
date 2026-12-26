@@ -27,6 +27,7 @@ import approval
 
 HERE = Path(__file__).parent
 MAX_STEPS = 14
+HURRY = 5  # with this many steps left, the model is told to finish: ask, save, show and answer, with one to spare
 CALL_SECONDS = 60
 TOOL_SECONDS = 120  # longer than the server ever needs: 90 for downloads, 10 for the lock
 RUN_SECONDS = 360
@@ -45,9 +46,11 @@ Facts
 - Search results leave out the sizes. The museum has them for most works, and the page shows them.
 
 Curating
-- A request may be only a theme, such as "Monsoon", "Winter" or "longing". Then create a new exhibition about it, with no questions back: choose five or six works, an order that tells a story, a short title, the mood and the sections that suit it.
+- A request may be only a theme, such as "Monsoon", "Winter" or "longing". Then create a new exhibition about it: choose five or six works, an order that tells a story, a short title, the mood and the sections that suit it.
 - A feeling is rarely written in museum texts. Search for scenes that carry it, such as a parting, a letter or an empty road, and let each label say what in the picture carries the feeling.
-- Read what each work shows before choosing it. Search again with other visual words when the first results do not fit the story.
+- For such an open request, use ask_user once after searching and before saving: offer two or three good but clearly different paintings to open the exhibition. The opening work sets the story, so build the order, the mood and the page around the pick, and hang the picked work first. If the user leaves it to you, choose yourself.
+- Do not ask when the request already names works, an order or a direction, and do not ask for a change unless two answers are truly possible. Never ask in your closing words for something you could decide.
+- Read what each work shows before choosing it. Search again with other visual words when the first results do not fit the story. Six searches are enough for any request: then choose the best of what you found, and say what is missing.
 - Give the works the order the request asks for. The order must make sense from what the museum says they show.
 - Design the page for this request: choose the mood and only the sections that serve it. Different requests deserve different pages. When the request asks for something specific, such as a comparison, include the section that does it.
 - Write labels a visitor would enjoy: one or two short sentences.
@@ -76,6 +79,11 @@ def page_only(tool) -> bool:
     """Tools meant for the page, such as approving a change, are never offered to the model."""
     ui = (tool.meta or {}).get("ui") or {}
     return bool(ui.get("visibility")) and "model" not in ui["visibility"]
+
+
+def asks(tool) -> bool:
+    """Tools that put a question to the user. The next step depends on the answer."""
+    return bool((tool.meta or {}).get("asks_user"))
 
 
 class RunLog:
@@ -173,12 +181,13 @@ def explain(e: Exception) -> str:
     return f"The curator had a problem ({type(e).__name__}{f' {code}' if code else ''}). Anything already saved is safe. {CHECK}"
 
 
-async def use_tool(client: Client, tool, args: dict, log: RunLog) -> tuple[bool, str]:
+async def use_tool(client: Client, tool, args: dict, log: RunLog) -> tuple[bool, str, dict | None]:
     """Run one tool to its end. The run's time limit never cuts it off, because the server would carry on unseen."""
     try:
         async with asyncio.timeout(TOOL_SECONDS):
             r = await client.call_tool(tool.name, args, raise_on_error=False)
-        return not r.is_error, "\n".join(b.text for b in r.content if b.type == "text")
+        page = r.structured_content if isinstance(r.structured_content, dict) and "view" in r.structured_content else None
+        return not r.is_error, "\n".join(b.text for b in r.content if b.type == "text"), page
     except Exception as e:
         reads = bool(tool.annotations and tool.annotations.read_only_hint)
         why = "did not answer in time" if isinstance(e, TimeoutError) else "stopped working"
@@ -186,10 +195,11 @@ async def use_tool(client: Client, tool, args: dict, log: RunLog) -> tuple[bool,
         raise Unfinished(f"The museum server {why}. " + ("Nothing was changed. Try again." if reads else f"The change may or may not have been saved. {CHECK}")) from e
 
 
-async def run_agent(client: Client, model, prompt: str, log: RunLog, context: str = "Nothing is on screen yet.", stop: asyncio.Event | None = None) -> str:
-    """Think, call tools, read the results, repeat. Always returns a final message for the user."""
+async def run_agent(client: Client, model, prompt: str, log: RunLog, context: str = "Nothing is on screen yet.", stop: asyncio.Event | None = None, put=None) -> str:
+    """Think, call tools, read the results, repeat. Always returns a final message for the user.
+    `put` shows a question to the user and waits for the id that they pick, or None."""
     try:
-        answer = await _loop(client, model, prompt, log, context, stop or asyncio.Event())
+        answer = await _loop(client, model, prompt, log, context, stop or asyncio.Event(), put)
     except Exception as e:
         log.add("problem", type=type(e).__name__, code=getattr(e, "code", None))
         answer = explain(e)
@@ -210,7 +220,7 @@ async def unless(stop: asyncio.Event, thinking):
             task.cancel()
 
 
-async def _loop(client: Client, model, prompt: str, log: RunLog, context: str, stop: asyncio.Event) -> str:
+async def _loop(client: Client, model, prompt: str, log: RunLog, context: str, stop: asyncio.Event, put) -> str:
     found = await client.list_tools()  # discovery: no tool is written in this file
     tools = {t.name: t for t in found if not page_only(t)}
     for_page = {t.name for t in found} - set(tools)
@@ -218,10 +228,11 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str, s
     log.add("prompt", text=prompt, model=model.name, context=context, system=SYSTEM, tools=list(tools))
     contents = [types.Content(role="user", parts=[types.Part(text=f"{prompt}\n\n[On screen now: {context}]")])]
     failed: set[str] = set()
+    asked = False  # whether the user was asked something in this run
     blanks = 0
     deadline = asyncio.get_running_loop().time() + RUN_SECONDS
 
-    for _ in range(MAX_STEPS):
+    for step in range(1, MAX_STEPS + 1):
         async with asyncio.timeout_at(deadline):  # covers thinking only; a tool call always finishes
             reply = await unless(stop, model.ask(contents, declared, log))
         candidate = reply.candidates[0] if reply.candidates else None
@@ -247,29 +258,43 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str, s
             continue
 
         contents.append(candidate.content)
-        answers = []
+        answers, question = [], next((c for c in calls if not asked and c.name in tools and asks(tools[c.name])), None)
         for call in calls:
             if stop.is_set():
                 raise Unfinished(STOPPED)
             if asyncio.get_running_loop().time() > deadline:
                 raise Unfinished(f"The run took too long, so I stopped. Anything already saved is safe. {CHECK}")
             args = dict(call.args or {})
+            repeatable = False
             key = f"{call.name}" + json.dumps(args, sort_keys=True, default=str)
             name = call.name or "unnamed"
             if name in for_page:
                 ok, result = False, "Only the user can decide this, by clicking on the page. Do not try again. Ask the user to decide there."
             elif name not in tools:
                 ok, result = False, f"There is no tool called {name}. Use one of: {', '.join(tools)}."
+            elif question and call is not question:
+                ok, result, repeatable = False, "Not done, because you also asked the user something in this step. Read the answer first, then make the call that fits it.", True
+            elif asks(tools[name]) and asked:
+                ok, result = False, "You may ask the user only once per request. Decide this yourself."
             elif key in failed:
                 ok, result = False, "You already made exactly this call and it failed. Change the arguments, or stop and tell the user."
             else:
-                ok, result = await use_tool(client, tools[name], args, log)
-            if not ok:
+                ok, result, page = await use_tool(client, tools[name], args, log)
+                asked = asked or (ok and call is question)
+                if ok and call is question and put and page:
+                    choice, waited = page["state"]["choice"], asyncio.get_running_loop().time()
+                    pick = await unless(stop, put(page))
+                    deadline += asyncio.get_running_loop().time() - waited  # the user's time is not the curator's
+                    title = next((o["title"] for o in choice["options"] if o["id"] == pick), "")
+                    result = f"The user picked '{title}'. Its id is {pick}. Build on it, and do not ask again." if title else "The user let the curator choose. Decide yourself, and do not ask again."
+            if not ok and not repeatable:
                 failed.add(key)
             log.add("tool", tool=name, args=args, ok=ok, result=result)
             part = types.Part.from_function_response(name=name, response={"result" if ok else "error": result})
             part.function_response.id = call.id  # say which call this answers
             answers.append(part)
+        if step == MAX_STEPS - HURRY:
+            answers.append(types.Part(text=f"You have {HURRY} steps left. Do not search any more. Finish with what you have, and say what is missing."))
         contents.append(types.Content(role="user", parts=answers))
     return f"I stopped after {MAX_STEPS} steps without finishing. Anything already saved is safe. Try a simpler request."
 
@@ -303,6 +328,19 @@ async def newest(client: Client, waiting: bool = False) -> dict | None:
         if not e.get("damaged") and (e.get("waiting") or not waiting) and (ex := await read(client, "get_exhibition", exhibition_id=e["id"])) and (ex["change"] or not waiting):
             return ex
     return None
+
+
+async def choose(page: dict) -> int | None:
+    """The command line's version of the curator's question."""
+    choice = page["state"]["choice"]
+    say(f"\nTHE CURATOR ASKS: {choice['question']}")
+    for n, o in enumerate(choice["options"], 1):
+        say(f"  {n}. {o['title']}, {o['line']}\n     {o['effect']}")
+    try:
+        n = input(f"  Your pick? [1 to {len(choice['options'])}, Enter = let the curator choose] ").strip()
+    except EOFError:
+        n = ""
+    return choice["options"][int(n) - 1]["id"] if n in map(str, range(1, len(choice["options"]) + 1)) else None
 
 
 async def settle(client: Client, key: str, exhibition_id: str) -> None:
@@ -372,7 +410,7 @@ async def main() -> int:
         return 1
     try:
         ex = await newest(client)
-        say(await run_agent(client, model, prompt, log, on_screen(ex)))
+        say(await run_agent(client, model, prompt, log, on_screen(ex), put=choose))
         if not a.visitor:
             ex = await newest(client, waiting=True)  # one card a run, so one answer can never decide two things
             if ex:

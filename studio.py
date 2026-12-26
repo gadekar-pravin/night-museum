@@ -1,0 +1,508 @@
+"""Night Museum studio: the web page around the curator. All of it is Prefab.
+
+    uv run python studio.py             open http://127.0.0.1:8970
+    uv run python studio.py --visitor   the same page, read-only
+
+It holds the Gemini key and the signing key, runs one request at a time, and passes on the user's clicks.
+It owns no rule about exhibitions: the museum server does.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import hmac
+import json
+import os
+import re
+import secrets
+import socket
+import sys
+import time
+from pathlib import Path
+
+import uvicorn
+from dotenv import load_dotenv
+from prefab_ui.actions import Fetch, SetInterval, SetState
+from prefab_ui.app import PrefabApp
+from prefab_ui.components import (H1, H2, H3, Button, Div, Form, Image, Input, Loader, Link, Row, Slot, Small, Span, Svg, Text)
+from prefab_ui.components.control_flow import Else, ForEach, If
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from starlette.routing import Route
+
+import agent
+import approval
+import layouts
+
+HERE = Path(__file__).parent
+EXAMPLES = ["Monsoon", "Moonlight", "Winter", "Longing", "Love", "Solitude"]
+
+
+class Museum:
+    """The connection to the museum server, shared by the curator and the page. If the server dies, the next call starts it again."""
+
+    def __init__(self, factory, seen=None):
+        self.factory, self.seen = factory, seen or (lambda *a: None)
+        self.client, self.reads, self.lock = None, set(), asyncio.Lock()
+
+    async def connected(self):
+        async with self.lock:
+            if self.client is None:
+                client = self.factory()
+                await client.__aenter__()
+                self.reads = {t.name for t in await client.list_tools() if t.annotations and t.annotations.read_only_hint}
+                self.client = client
+            return self.client
+
+    async def drop(self, client) -> None:
+        if client and self.client is client:
+            self.client = None
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(client.close(), 5)
+
+    async def close(self) -> None:
+        await self.drop(self.client)
+
+    async def _try(self, use, again: bool):
+        client = await self.connected()
+        try:
+            return await use(client)
+        except Exception:
+            await self.drop(client)
+            if not again:
+                raise  # it may have been saved, so never send a change twice
+        client = await self.connected()
+        try:
+            return await use(client)
+        except Exception:
+            await self.drop(client)
+            raise
+
+    async def list_tools(self):
+        return await self._try(lambda c: c.list_tools(), again=True)
+
+    async def call_tool(self, name: str, args: dict, **options):
+        await self.connected()
+        started = time.monotonic()
+        result = await self._try(lambda c: c.call_tool(name, args, **options), again=name in self.reads)
+        self.seen(name, result, started)
+        return result
+
+
+def words(result) -> str:
+    return "".join(b.text for b in result.content if b.type == "text")
+
+
+def plain(text: str) -> str:
+    """The tools' messages are written for the curator. On the page, keep the facts and speak to the user."""
+    text = re.sub(r"(Call [^.]*, then tell|Tell) the user to (\w)", lambda m: m[2].upper(), text)
+    return re.sub(r"\s*\b(Do not|Tell the user|Ask the user|Call)\b[^.]*\.(?=\s|$)", "", text).strip()
+
+
+def brief(tool: str, ok: bool, result: str) -> str:
+    """One readable line for the log on the page. The full result is in the log file."""
+    if not ok:
+        return result[:400]
+    try:
+        r = json.loads(result)
+    except ValueError:
+        return result[:200]
+    if tool == "search_art":
+        return f"{r['total']} paintings match. First: " + "; ".join(w["title"] for w in r["works"][:3])
+    if tool == "list_exhibitions":
+        return f"{len(r['exhibitions'])} saved"
+    if tool == "get_exhibition":
+        return f"{r['title']}: {len(r['works'])} works, version {r['revision']}"
+    if r.get("status") == "waiting_for_user":
+        return "Waiting for your decision. Nothing has been taken down."
+    if r.get("status") == "saved":
+        return f"Saved as {r['exhibition_id']}, version {r['revision']}, {r['works']} works"
+    return result[:200]
+
+
+class Studio:
+    """What the page shows, kept here so that a reload or a second tab sees the same."""
+
+    def __init__(self, factory, model, logs: Path, key: str, hide: list[str] | None = None, visitor: bool = False):
+        self.museum = Museum(factory, self.noticed)
+        self.model, self.logs, self.key, self.hide, self.visitor = model, logs, key, [*(hide or []), key], visitor
+        self.task, self.stop = None, asyncio.Event()
+        self.events, self.status, self.asked, self.answer, self.notice, self.last_decision = [], "", "", "", "", ""
+        self.saved, self.show, self.stage, self.version, self.unseen, self.clock = [], None, None, int(time.time() * 1000), None, 0
+        self.changed, self.decided = {}, False  # when each exhibition last changed, and to which revision; whether the user decided during this run
+
+    # ---------- what the museum server just said ----------
+    def noticed(self, tool: str, result, started: float) -> None:
+        """Runs after every tool call, whoever made it. show_exhibition is what fills the stage."""
+        r = result.structured_content
+        if result.is_error or not isinstance(r, dict):
+            return
+        if tool == "show_exhibition":
+            show = r["state"]["show"]
+            when, revision = self.changed.get(show["id"], (0, 0))
+            if started < when and show["revision"] < revision:
+                return  # a slow answer from before a change or a deletion
+            self.stage, self.show = r["view"], show
+            self.version += 1
+            if self.unseen == self.show["id"]:
+                self.unseen = None
+        elif tool not in self.museum.reads:
+            i = r["exhibition_id"]
+            self.changed[i] = (time.monotonic(), float("inf") if r["status"] == "deleted" else r["revision"])
+            if tool != "decide_change":
+                self.unseen = i
+            elif r["status"] == "deleted" and self.unseen == i:
+                self.unseen = None
+
+    def say(self, text: str) -> None:
+        """Add to the notice. A later problem must not hide what was said about a save."""
+        if text not in self.notice:
+            self.notice = f"{self.notice} {text}".strip()
+
+    def darken(self) -> None:
+        self.stage, self.show, self.unseen = None, None, None
+        self.version += 1
+
+    async def open(self, exhibition_id: str) -> None:
+        try:
+            r = await self.museum.call_tool("show_exhibition", {"exhibition_id": exhibition_id}, raise_on_error=False)
+            if r.is_error:
+                self.say(plain(words(r)))
+        except Exception as e:
+            self.say(f"The exhibition could not be opened, because the museum server stopped working ({type(e).__name__}). Try to open it again.")
+
+    async def recount(self) -> None:
+        with contextlib.suppress(Exception):  # the old list is better than none
+            r = await self.museum.call_tool("list_exhibitions", {}, raise_on_error=False)
+            if r.is_error:
+                self.say(plain(words(r)))
+            else:
+                self.saved = [{"id": e["id"], "title": e.get("title") or e["id"], "damaged": bool(e.get("damaged")),
+                               "line": f"Damaged file. Repair or remove data/exhibitions/{e['id']}.json" if e.get("damaged") else f"{e['works']} works, version {e['revision']}" + (", waiting for you" if e["waiting"] else "")}
+                              for e in r.structured_content["exhibitions"]]
+
+    async def begin(self) -> None:
+        """At start, show what needs a decision, or else the newest exhibition."""
+        await self.recount()
+        with contextlib.suppress(Exception):
+            if ex := await agent.newest(self.museum, waiting=True) or await agent.newest(self.museum):
+                await self.open(ex["id"])
+
+    # ---------- one request to the curator ----------
+    @property
+    def running(self) -> bool:
+        return self.task is not None and not self.task.done()
+
+    def ask(self, prompt, seen=None) -> None:
+        """`seen` is the version on the page that asks, so "the second painting" means the one that the user sees."""
+        prompt = prompt.strip() if isinstance(prompt, str) else ""
+        if self.running:
+            self.notice = "The curator is still working on your last request. Wait, or press Stop."
+        elif not prompt or len(prompt) > agent.MAX_PROMPT:
+            self.notice = f"Write a request of 1 to {agent.MAX_PROMPT} characters. Yours has {len(prompt)}."
+        elif seen is not None and str(seen) != str(self.version):
+            self.notice = "The wall changed just now, maybe in another tab. This is how it is now. Look at it, then ask again."
+        elif self.model is None:
+            self.notice = "GEMINI_API_KEY is missing. Copy .env.example to .env, add your key, and start the studio again. Saved exhibitions still open."
+        else:
+            self.stop.clear()
+            self.decided = False
+            self.events, self.status, self.asked, self.answer, self.notice = [], "Reading your request", prompt, "", ""
+            self.task = asyncio.create_task(self.work(prompt, self.show and self.show["id"]))
+
+    async def work(self, prompt: str, on_screen: str | None) -> None:
+        try:
+            context = "Nothing is on screen yet."
+            if on_screen:
+                context = agent.on_screen(await agent.read(self.museum, "get_exhibition", exhibition_id=on_screen), self.last_decision)
+            self.unseen = None
+            log = agent.RunLog(self.logs, self.hide, self.heard)
+            answer = re.sub(r"\*+", "", await agent.run_agent(self.museum, self.model, prompt, log, context, self.stop))
+            self.answer = f"You decided about a change while the curator was working, so these words may be out of date: {answer}" if self.decided else answer
+            if self.unseen:  # the curator changed something but did not open it
+                await self.open(self.unseen)
+        except Exception as e:
+            self.answer = f"The museum server stopped working ({type(e).__name__}). Ask again, and it will be started again. {agent.CHECK}"
+        finally:
+            self.status = ""
+            await self.recount()
+
+    def heard(self, e: dict) -> None:
+        """Turn log events into lines on the page."""
+        if e["event"] == "tool":
+            args = ", ".join(f"{k}: {v if isinstance(v, (str, int)) else json.dumps(v, ensure_ascii=False)}" for k, v in e["args"].items())
+            self.events.append({"tool": e["tool"], "args": args[:160] + ("..." if len(args) > 160 else ""), "result": brief(e["tool"], e["ok"], e["result"]), "ok": e["ok"]})
+            self.status = "Thinking about the result"
+        elif e["event"] == "model":
+            headings = re.findall(r"\*\*(.+?)\*\*", e["thoughts"])
+            self.status = "Using " + ", ".join(c["tool"] for c in e["calls"][:3]) if e["calls"] else headings[-1] if headings else "Thinking"
+        elif e["event"] == "model_busy":
+            self.status = f"Gemini is busy. Trying again in {e['waiting_seconds']} seconds"
+
+    # ---------- the user's decision ----------
+    async def decide(self, card: dict, decision: str) -> None:
+        shown = self.show["card"] if self.show and self.show["card"] and self.show["card"]["change_id"] == card["change_id"] else None
+        try:
+            r = await approval.decide(self.museum, self.key, card, decision)  # signs what was on the card, never fresher values
+        except Exception as e:
+            self.notice = f"The museum server stopped working ({type(e).__name__}). The change may or may not have been saved. This is the exhibition as it is saved now."
+        else:
+            if r.is_error:
+                self.notice = plain(words(r))
+            else:
+                action, yes = r.structured_content["action"], decision == "approve"
+                self.decided, self.answer = True, ""  # it said "waiting for your approval", which is no longer true
+                self.notice = {"swap": "Replacement hung and saved.", "remove": "Taken down and saved.", "delete": f"Deleted. A copy stays in data/previous/{card['exhibition_id']}.json."}[action] if yes else "Kept as it is."
+                if shown:
+                    old, new = shown["down"], shown["up"]
+                    what = f"replacing {old['title']} with {new['title']}" if new else f"taking down {old['title']}" if old else "deleting the exhibition"
+                    self.last_decision = f"the user {'approved' if yes else 'said no to'} {what}"
+        await self.recount()
+        if self.show and self.show["id"] == card["exhibition_id"]:
+            if any(e["id"] == card["exhibition_id"] for e in self.saved):
+                await self.open(card["exhibition_id"])
+            else:
+                self.changed[card["exhibition_id"]] = (time.monotonic(), float("inf"))
+                self.darken()
+
+    # ---------- for the page ----------
+    def snapshot(self, seen: int = 0) -> dict:
+        """`seq` always grows, even across restarts, so a slow old answer never replaces a newer one on the page."""
+        self.clock = max(self.clock + 1, int(time.time() * 1000))
+        now = {"seq": self.clock, "version": self.version, "running": self.running, "status": self.status, "asked": self.asked, "events": self.events,
+               "answer": self.answer, "notice": self.notice, "saved": self.saved, "visitor": self.visitor}
+        fresh = seen != self.version
+        return {"now": now, "fresh": fresh} | ({"show": self.show, "stage": self.stage} if fresh else {})
+
+    async def shut(self) -> None:
+        self.stop.set()
+        if self.running:
+            await asyncio.wait({self.task}, timeout=agent.TOOL_SECONDS)  # let a save in progress finish
+        await self.museum.close()
+
+
+# ---------- the page ----------
+def take() -> list:
+    """Put a server answer into the page state. An answer that is older than what is shown changes nothing."""
+    newer = "$result.now.seq > now.seq"
+    return [SetState("show", f"{{{{ $result.fresh && {newer} ? $result.show : show }}}}"), SetState("stage", f"{{{{ $result.fresh && {newer} ? $result.stage : stage }}}}"),
+            SetState("now", f"{{{{ {newer} ? $result.now : now }}}}"), SetState("lost", False)]
+
+
+def send(path: str, then: list | None = None, **body) -> list:
+    return [SetState("busy", True), Fetch.post(path, headers={"X-Page-Token": "{{ page_token }}"}, body=body, on_success=[*take(), *(then or []), SetState("busy", False)],
+                                               on_error=[SetState("busy", False), SetState("stale", True)])]
+
+
+def asking(prompt: str) -> list:
+    """A notice in the answer means that the request was not accepted, so the typed words stay."""
+    return send("/ui/ask", [SetState("prompt", "{{ $result.now.notice ? prompt : '' }}")], prompt=prompt, seen="{{ now.version }}")
+
+
+def desk() -> None:
+    """The left side: the request, what the curator is doing, and the saved exhibitions."""
+    with Div(css_class="nm-desk"):
+        with Row(justify="between", align="center"):
+            H1("Night Museum")
+            with If("now.visitor"):
+                Small("Visitor: read-only")
+        with Form(gap=2, on_submit=asking("{{ prompt }}")):
+            Input(name="prompt", max_length=agent.MAX_PROMPT, aria_label="A theme, or a change to this exhibition", placeholder="{{ show ? 'A new theme, or a change' : 'A theme, a mood, a season' }}")
+            with If("now.running"):
+                Button("Stop", variant="outline", button_type="button", on_click=send("/ui/stop"))
+                with Row(gap=2, align="center", css_class="nm-status"):
+                    Loader(size="sm")
+                    Text("{{ now.status }}", css_class="nm-dim")
+            with Else():
+                Button("Ask the curator", disabled="{{ busy }}", button_type="submit")
+        with If("lost"):
+            Div(css_class="nm-notice", children=[Text("The studio is not answering. Start it if needed, then reload this page.")])
+        with If("stale && !lost"):
+            Div(css_class="nm-notice", children=[Text("That click was not accepted, probably because the studio was restarted. Reload this page, then try again.")])
+        with If("now.notice"):
+            Div(css_class="nm-notice", children=[Text("{{ now.notice }}")])
+        with If("show.card"):
+            with Div(css_class="nm-notice"):
+                Text("A change waits for a decision. ")
+                Link("Show it", href="#decision", target="_self")
+        with If("now.answer"):
+            with Div(css_class="nm-said"):
+                H2("The curator")
+                Text("{{ now.answer }}")
+        with If("!now.running"):
+            with Div():
+                H2("Pick a theme")
+                with Row(gap=2, css_class="nm-themes"):
+                    for theme in EXAMPLES:
+                        Button(theme, size="sm", variant="outline", disabled="{{ busy }}", on_click=asking(theme))
+        with If("now.asked"):
+            with Div(css_class="nm-log"):
+                H2("Tool log")
+                Text("{{ now.asked }}", css_class="nm-dim mb-3")
+                with ForEach("now.events"):
+                    with If("$item.ok"):
+                        with Div(css_class="nm-event"):
+                            Span("{{ $item.tool }}", css_class="nm-tool")
+                            Text("{{ $item.args }}", css_class="nm-dim")
+                            Text("{{ $item.result }}")
+                    with Else():
+                        with Div(css_class="nm-event nm-bad"):
+                            Span("{{ $item.tool }} did not work", css_class="nm-tool")
+                            Text("{{ $item.args }}", css_class="nm-dim")
+                            Text("{{ $item.result }}")
+        with If("now.saved.length > 0"):
+            with Div():
+                H2("Saved exhibitions")
+                with ForEach("now.saved"):
+                    with Div(css_class="nm-saved"):
+                        with Div():
+                            Text("{{ $item.title }}")
+                            Text("{{ $item.line }}", css_class="nm-dim")
+                        with If("!$item.damaged"):
+                            Button("Open", size="sm", variant="outline", disabled="{{ busy }}", on_click=send("/ui/open", exhibition_id="{{ $item.id }}"))
+
+
+def rehearsal(key: str, name: str) -> None:
+    with Div():
+        H3(name)
+        Image(src=f"{{{{ show.card.{key}.image }}}}", alt=f"{{{{ show.card.{key}.title }}}}", css_class="nm-picture")
+        Text(f"{{{{ show.card.{key}.title }}}}")
+        Text(f"{{{{ show.card.{key}.line }}}}", css_class="nm-facts")
+        Text(f"{{{{ show.card.{key}.label }}}}", css_class="nm-label")
+        Small("AI-written label", css_class="nm-ai")
+
+
+def approval_card() -> None:
+    """Now and proposed, side by side. The buttons send back the fingerprint of exactly this card."""
+    def choose(decision: str) -> list:
+        return send("/ui/decide", decision=decision, **{k: f"{{{{ show.card.{k} }}}}" for k in ("exhibition_id", "change_id", "fingerprint")})
+    with If("show.card"):
+        with Div(css_class="nm-approval"):
+            Svg('<svg xmlns="http://www.w3.org/2000/svg" id="decision" width="1" height="1"></svg>', width="1px", height="1px")  # the target of "Show it"; Prefab drops the id of a Div
+            H2("{{ show.card.question }}")
+            Text("{{ show.card.reason }}")
+            with If("show.card.down"):
+                with Div(css_class="nm-rehearsal"):
+                    rehearsal("down", "On the wall now")
+                    with If("show.card.up"):
+                        rehearsal("up", "Proposed")
+            H3("If you say yes")
+            with ForEach("show.card.effects"):
+                Text("{{ $item.text }}", css_class="nm-effect")
+            with If("now.visitor"):
+                Text("You are a visitor, so you cannot decide this.", css_class="mt-3")
+            with Div(css_class="nm-choices"):
+                Button("{{ show.card.yes }}", disabled="{{ busy || now.visitor }}", on_click=choose("approve"))
+                Button("Keep as it is", disabled="{{ busy || now.visitor }}", on_click=choose("reject"))
+
+
+def shell(first: dict, page_token: str) -> PrefabApp:
+    state = {"now": first["now"], "show": first["show"], "stage": first["stage"], "prompt": "", "busy": False, "lost": False, "stale": False, "page_token": page_token}
+    look = SetInterval(1000, while_="{{ true }}", on_tick=Fetch.get("/ui/now?seen={{ now.version }}", on_success=take(), on_error=SetState("lost", True)))
+    with PrefabApp(title="Night Museum", mode="dark", state=state, css=[layouts.CSS], on_mount=look) as app:
+        with Div(css_class="nm-studio"):
+            desk()
+            with Div():
+                approval_card()
+                with Slot("stage"):
+                    with Div(css_class="nm-dark"):
+                        H1("The museum is dark")
+                        Text("Ask the curator for an exhibition and the lights come up.")
+    return app
+
+
+# ---------- the web server ----------
+def create_app(studio: Studio, token: str, images: Path) -> Starlette:
+    def guarded(handler):
+        """Only our own page may change anything: it knows the token, and other websites do not."""
+        async def endpoint(request):
+            origin = request.headers.get("origin")
+            if not hmac.compare_digest(request.headers.get("x-page-token", "").encode(), token.encode()) or (origin and origin != f"{request.url.scheme}://{request.headers.get('host')}"):
+                return JSONResponse({"message": "Reload the page and try again."}, status_code=403)
+            raw = b""
+            async for chunk in request.stream():
+                raw += chunk
+                if len(raw) > 20_000:
+                    return JSONResponse({"message": "Too long."}, status_code=413)
+            try:
+                body = json.loads(raw or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError
+            except (ValueError, RecursionError):
+                return JSONResponse({"message": "Bad request."}, status_code=400)
+            studio.notice = ""
+            await handler(body)
+            return JSONResponse(studio.snapshot(), headers={"Cache-Control": "no-store"})
+        return endpoint
+
+    async def ask(body):
+        studio.ask(body.get("prompt"), body.get("seen"))
+
+    async def stop(body):
+        if studio.running:
+            studio.stop.set()
+            studio.status = "Stopping"
+
+    async def open_one(body):
+        await studio.open(str(body.get("exhibition_id")))
+
+    async def decide(body):
+        card = {k: body.get(k) for k in ("exhibition_id", "change_id", "fingerprint")}
+        if body.get("decision") in ("approve", "reject") and all(isinstance(v, str) for v in card.values()):
+            await studio.decide(card, body["decision"])
+        else:
+            studio.notice = "That click did not say what to decide. Nothing was changed. Reload the page and try again."
+
+    async def home(request):
+        html = shell(studio.snapshot(), token).html(renderer_mode="bundled")
+        policy = "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; frame-ancestors 'none'; form-action 'self'"
+        return HTMLResponse(html, headers={"Cache-Control": "no-store", "Content-Security-Policy": policy})
+
+    async def now(request):
+        seen = request.query_params.get("seen", "")
+        return JSONResponse(studio.snapshot(int(seen) if re.fullmatch(r"\d{1,15}", seen) else 0), headers={"Cache-Control": "no-store"})
+
+    async def image(request):
+        path = images / f"{request.path_params['id']}.jpg"
+        return FileResponse(path, media_type="image/jpeg") if path.is_file() else PlainTextResponse("Not found", status_code=404)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        await studio.begin()
+        yield
+        await studio.shut()
+
+    return Starlette(
+        routes=[Route("/", home), Route("/ui/now", now), Route("/img/{id:int}.jpg", image),
+                *(Route(f"/ui/{name}", guarded(f), methods=["POST"]) for name, f in (("ask", ask), ("stop", stop), ("open", open_one), ("decide", decide)))],
+        middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])], lifespan=lifespan)
+
+
+def main() -> int:
+    ask = argparse.ArgumentParser(description="Open the Night Museum studio in a browser.")
+    ask.add_argument("--data", type=Path, default=HERE / "data")
+    ask.add_argument("--logs", type=Path, default=HERE / "logs")
+    ask.add_argument("--port", type=int, default=8970)
+    ask.add_argument("--visitor", action="store_true", help="read-only")
+    a = ask.parse_args()
+    load_dotenv(HERE / ".env")
+    with socket.socket() as s:
+        if s.connect_ex(("127.0.0.1", a.port)) == 0:
+            print(f"Port {a.port} is already in use. Close the other program, or add --port {a.port + 1}.", file=sys.stderr)
+            return 2
+    key, signing_key = os.environ.get("GEMINI_API_KEY", ""), secrets.token_hex(32)
+    model = agent.GeminiModel(os.environ.get("GEMINI_MODEL") or "gemini-3.8-flash", key) if key else None
+    scopes = "museum:read" if a.visitor else "museum:read museum:write"
+    studio = Studio(lambda: agent.museum(a.data, scopes, signing_key), model, a.logs, signing_key, [key], a.visitor)
+    print(f"\nNight Museum{' (visitor, read-only)' if a.visitor else ''}: open http://127.0.0.1:{a.port}\nPress Ctrl+C to stop.\n")
+    if not key:
+        print("GEMINI_API_KEY is missing, so the curator cannot work. Saved exhibitions still open.\n")
+    uvicorn.run(create_app(studio, secrets.token_urlsafe(24), a.data / "images"), host="127.0.0.1", port=a.port, log_level="warning")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

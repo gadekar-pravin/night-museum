@@ -277,7 +277,7 @@ def everything() -> list[dict]:
             changed = 0
         try:
             ex = load(name.removesuffix(".json"))
-            out.append((changed, {"id": ex["id"], "title": ex["title"], "works": len(ex["works"]), "revision": ex["revision"]}))
+            out.append((changed, {"id": ex["id"], "title": ex["title"], "works": len(ex["works"]), "revision": ex["revision"], "waiting": ex["change"] is not None}))
         except ToolError:
             if os.path.lexists(folder() / name):  # not deleted a moment ago
                 out.append((changed, {"id": name.removesuffix(".json"), "damaged": True}))

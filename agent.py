@@ -11,8 +11,8 @@ import os
 import re
 import secrets
 import sys
-import unicodedata
 import time
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -42,6 +42,8 @@ Facts
 - Base every label on what the museum says about that work. If the museum gives no description, use only its title, date and place.
 
 Curating
+- A request may be only a theme, such as "Monsoon", "Winter" or "longing". Then create a new exhibition about it, with no questions back: choose five or six works, an order that tells a story, a short title, the mood and the sections that suit it.
+- A feeling is rarely written in museum texts. Search for scenes that carry it, such as a parting, a letter or an empty road, and let each label say what in the picture carries the feeling.
 - Read what each work shows before choosing it. Search again with other visual words when the first results do not fit the story.
 - Give the works the order the request asks for. The order must make sense from what the museum says they show.
 - Design the page for this request: choose the mood and only the sections that serve it. Different requests deserve different pages. When the request asks for something specific, such as a comparison, include the section that does it.
@@ -57,6 +59,7 @@ Working
 - Taking a work down or deleting an exhibition needs the user's approval. Propose it once, say what is waiting and why, and stop. Never say it is done.
 - If the request asks for something no tool can do, do the rest and say what you could not do.
 - If something was refused or not saved, say that in your first sentence. Never write as if it was made.
+- After you create, change or propose something, call show_exhibition so that the user sees it. If the exhibition they asked for is already saved, open that one.
 - Finish with two or three plain sentences: what you made, the idea behind the order, and any shortfall."""
 
 
@@ -137,6 +140,7 @@ class Unfinished(Exception):
     """The run must end here, with this message for the user."""
 
 
+STOPPED = "You stopped this run. Anything already saved is safe."
 CHECK = "Check the saved exhibitions before trying again."
 
 
@@ -169,10 +173,10 @@ async def use_tool(client: Client, tool, args: dict, log: RunLog) -> tuple[bool,
         raise Unfinished(f"The museum server {why}. " + ("Nothing was changed. Try again." if reads else f"The change may or may not have been saved. {CHECK}")) from e
 
 
-async def run_agent(client: Client, model, prompt: str, log: RunLog, context: str = "Nothing is on screen yet.") -> str:
+async def run_agent(client: Client, model, prompt: str, log: RunLog, context: str = "Nothing is on screen yet.", stop: asyncio.Event | None = None) -> str:
     """Think, call tools, read the results, repeat. Always returns a final message for the user."""
     try:
-        answer = await _loop(client, model, prompt, log, context)
+        answer = await _loop(client, model, prompt, log, context, stop or asyncio.Event())
     except Exception as e:
         log.add("problem", type=type(e).__name__, code=getattr(e, "code", None))
         answer = explain(e)
@@ -180,7 +184,20 @@ async def run_agent(client: Client, model, prompt: str, log: RunLog, context: st
     return answer
 
 
-async def _loop(client: Client, model, prompt: str, log: RunLog, context: str) -> str:
+async def unless(stop: asyncio.Event, thinking):
+    """Wait for the model, but give up at once if the user presses Stop. Tool calls never go through here."""
+    work, bell = asyncio.ensure_future(thinking), asyncio.ensure_future(stop.wait())
+    try:
+        await asyncio.wait({work, bell}, return_when=asyncio.FIRST_COMPLETED)
+        if stop.is_set():
+            raise Unfinished(STOPPED)
+        return await work
+    finally:
+        for task in (work, bell):
+            task.cancel()
+
+
+async def _loop(client: Client, model, prompt: str, log: RunLog, context: str, stop: asyncio.Event) -> str:
     found = await client.list_tools()  # discovery: no tool is written in this file
     tools = {t.name: t for t in found if not page_only(t)}
     for_page = {t.name for t in found} - set(tools)
@@ -193,7 +210,7 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str) -
 
     for _ in range(MAX_STEPS):
         async with asyncio.timeout_at(deadline):  # covers thinking only; a tool call always finishes
-            reply = await model.ask(contents, declared, log)
+            reply = await unless(stop, model.ask(contents, declared, log))
         candidate = reply.candidates[0] if reply.candidates else None
         parts = (candidate.content.parts if candidate and candidate.content else None) or []
         calls = [p.function_call for p in parts if p.function_call]
@@ -219,6 +236,8 @@ async def _loop(client: Client, model, prompt: str, log: RunLog, context: str) -
         contents.append(candidate.content)
         answers = []
         for call in calls:
+            if stop.is_set():
+                raise Unfinished(STOPPED)
             if asyncio.get_running_loop().time() > deadline:
                 raise Unfinished(f"The run took too long, so I stopped. Anything already saved is safe. {CHECK}")
             args = dict(call.args or {})

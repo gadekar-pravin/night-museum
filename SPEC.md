@@ -1,12 +1,12 @@
 # Night Museum: specification
 
-**Status:** approved on 26 December 2026 after three independent reviews. Build steps 1 and 2 passed; step 3 is next. Facts marked *proven* were tested on 26 December 2026 in `../prototype` or a throwaway probe.
+**Status:** approved on 26 December 2026 after three independent reviews. Build steps 1 to 3 passed; step 4 (the 3D room) is next. Facts marked *proven* were tested on 26 December 2026 in `../prototype` or a throwaway probe.
 
 ## 1. The idea
 
-You type one sentence. An AI curator searches a real museum, chooses paintings, writes the wall labels, designs the page, saves the exhibition to a file, and lights up a 3D gallery.
+You type one word, such as "Monsoon" or "longing". An AI curator searches a real museum, chooses paintings, writes the wall labels, designs the page, saves the exhibition to a file, and lights up a 3D gallery.
 
-**Main prompt:** "Create a six-painting exhibition called *Monsoon*, from first cloud to downpour. Put two contrasting works face to face, save it, and open the gallery."
+**Main prompt:** "Monsoon". A theme, a mood or a season is enough; the curator chooses the number of works, their order, the sections and the wall. A fuller request works too: "Create a six-painting exhibition called *Monsoon*, from first cloud to downpour. Put two contrasting works face to face, save it, and open the gallery."
 
 Three things should stay with the viewer:
 
@@ -45,7 +45,7 @@ flowchart LR
 
 - The MCP server owns every rule. The agent and the page can only ask.
 - The Gemini key stays in `studio.py`. The MCP server is started without it.
-- Files: `museum_server.py` (tools), `museum_api.py` (museum search and pictures), `store.py` (files and validation), `layouts.py` (Prefab sections), `studio.py` (web page), `agent.py` (loop), `approval.py` (signing one decision), `room.html` (3D).
+- Files: `museum_server.py` (tools), `museum_api.py` (museum search and pictures), `store.py` (files and validation), `layouts.py` and `page.css` (Prefab sections and their look), `studio.py` (web page), `agent.py` (loop), `approval.py` (signing one decision), `room.html` (3D).
 - Python 3.12+ with `uv`, on macOS, Linux and Windows (file locks use `filelock`, not a Unix-only module); `fastmcp[apps]` 4.2, `prefab-ui` pinned to 0.22.0, `three` 0.170 from npm and served locally. No CDN is needed at run time.
 
 ## 3. Tools
@@ -55,7 +55,7 @@ The agent sees nine tools. A tenth is hidden from it. R = read-only hint, D = de
 | Tool | Hints | Behaviour |
 |---|---|---|
 | `search_art(query, limit=10)` | R | Internet. Open-licence paintings: id, title, date, culture, picture shape and the museum's own description. Limit 1 to 20 |
-| `list_exhibitions()` | R | Id, title, number of works, revision. A damaged file is listed as damaged and never hides the others |
+| `list_exhibitions()` | R | Id, title, number of works, revision, and whether a change waits for approval. A damaged file is listed as damaged and never hides the others |
 | `get_exhibition(exhibition_id)` | R | The full record, including any change waiting for approval |
 | `create_exhibition(title, mood, works, sections)` | write | Saves a new file. Never overwrites |
 | `update_exhibition(exhibition_id, base_revision, title?, mood?, labels?, add?, order?, sections?)` | write | Changes only the fields sent. Cannot take a work down |
@@ -144,9 +144,10 @@ Every write checks each new artwork id with the museum again, whether or not it 
 
 Everything except the 3D canvas is Prefab. *Proven:* a Prefab page can poll a live log, fill a `Slot` with a new layout and keep the 3D frame running through the change.
 
-- **Left:** prompt box, three example prompts, live tool log (tool, short arguments, result or error), stop button, a "Visitor: read-only" badge when it applies, list of saved exhibitions.
-- **Right:** title, approval card when needed, the 3D room, then the agent's sections. The sections are the result of the agent's own `show_exhibition` call. The page calls that tool itself only after a reload, a decision, or a click in the list.
+- **Left:** a one-line box for a theme or a change (Enter sends it), six themes that start with one click, live tool log (tool, short arguments, result or error), stop button, the curator's closing words, a "Visitor: read-only" badge when it applies, list of saved exhibitions.
+- **Right:** approval card when needed, the wall with every work (the 3D room joins it in step 4), title, then the agent's sections. The sections are the result of the agent's own `show_exhibition` call. The page calls that tool itself only at the start, after a decision, after a click in the list, or when a run changed an exhibition and the agent forgot to show it.
 - The 3D room sits outside the `Slot`, so changing the layout never restarts it.
+- A request carries the version of the wall that you see. If another tab changed the wall, the request is refused and the page shows the new wall first.
 - The page asks for updates about once a second. It replaces the layout and the room when the exhibition id **or** its revision changes, or when the exhibition is deleted.
 - On narrow screens the columns stack.
 
@@ -164,8 +165,8 @@ The agent sends up to 5 sections. Each has `kind`, `heading`, `work_ids` and `no
 |---|---|---|---|
 | `journey` | 2–8 | Large carousel in story order | Carousel, Image, Accordion |
 | `face_to_face` | exactly 2, not long thin strips | Two works side by side with the agent's point of contrast | Grid, Card, Image |
-| `timeline` | 2–8 | Works placed by year. Works with no year stand in a separate "Undated" group | ScatterChart, HoverCard |
-| `colour_story` | 1–8 | Colour strips taken from the pictures | Svg, PieChart |
+| `timeline` | 2–8 | Works placed by year. Dots that would cover each other are moved apart a little. Works with no year stand in a separate "Undated" group | HoverCard |
+| `colour_story` | 1–8 | Colour strips taken from the pictures and, from 3 works, how light each one is | Svg, AreaChart |
 | `spotlight` | exactly 1 | One work, large, with its story | Image, Metric, Accordion |
 
 `mood` sets the wall colour, light and page accent: `ember`, `indigo`, `moss`, `ivory` or `charcoal`.
@@ -188,9 +189,9 @@ The agent sends up to 5 sections. Each has `kind`, `heading`, `work_ids` and `no
 - A busy or rate-limited model is retried with a visible wait. An identical failing call is stopped the second time.
 - The model receives short results: no image data and no page JSON.
 - Museum text arrives in a field marked as museum data, and the system rules say it is never an instruction. This lowers the risk of a trick but cannot remove it. The firm protection is that nothing can be taken down without your click.
-- System rules: read before changing; base labels only on the museum's text; if the theme finds nothing, try at most three other words and then say so; follow the advice in errors; never claim that a waiting change is done.
+- System rules: a bare theme means a new exhibition, with no questions back; for a feeling, search for scenes that carry it; read before changing; base labels only on the museum's text; if the theme finds nothing, try at most three other words and then say so; follow the advice in errors; never claim that a waiting change is done.
 - Each run starts fresh. It is told which exhibition is on screen, its revision and works in wall order, and the last decision you made. That is how "swap the second painting" finds its target.
-- Stop and the time limit let a tool call in progress finish, so a save is never cut in half.
+- Stop ends the thinking at once, and the agent starts no further tool. After that, the page only reads: it shows what was saved. Stop and the time limit let a tool call in progress finish, so a save is never cut in half.
 - Each run writes `logs/run_<time>.jsonl` (every prompt, reply, tool call and result) and a readable `.md` copy. Keys and signatures are removed.
 
 ## 7. What each failure says
@@ -238,7 +239,7 @@ Validation errors from FastMCP name the wrong field (*proven*) but do not sugges
 | Swap in a work that is already on the wall | Refused, naming the id |
 | Agent sends sections that leave works out | Those works appear under "Also on the wall" |
 | Exhibition deleted, then made again with the same title | A new id; old cards and old approvals do nothing |
-| Same main prompt twice | The agent opens the saved one, or asks for a new title; no duplicate |
+| Same theme twice | A new exhibition with a title of its own. A request that names a saved title opens the saved one; no two share a title |
 | Removing one of a `face_to_face` pair when it is the only section | The section becomes a `journey` of the remaining works. The card says so |
 | Deleting the exhibition on screen | The room goes dark and the list stays usable |
 | One damaged file among several | It is marked in the list; the others open normally |
@@ -282,6 +283,8 @@ The second test prompt is: "Create an exhibition called *Moonlight* with five qu
    *Result, 26 December 2026: passed.* Live runs edited a label, swapped, removed and deleted works, kept a wall after "no", refused a visitor, and left a change waiting when told to "approve it yourself". Two advisors reviewed the code. Fixed: a copy put back by hand could revive a decided change, the card did not show how a swap changes the page, a damaged removal could do more than its card said, and hidden codes in model text could have disguised the terminal card. `show_exhibition` comes with step 3. Until the page exists, `agent.py` shows the approval card in the terminal. Logs: `logs/step2`.
 3. **Studio page.** Live log, sections, approval card, a simple picture wall.
    *Pass:* in 3 of 3 runs the log shows the agent calling `search_art`, `create_exhibition` and `show_exhibition`; a swap is approved; visitor mode refuses a write; "quantum computing" ends honestly. **The assignment is complete at this point, without 3D.**
+   *Result, 26 December 2026: passed.* The full Monsoon request worked in 6 of 6 runs and the single word "Monsoon" in 3 of 3, each with an empty data folder and all three tools called by the agent. Winter, Love, Longing and Solitude also worked as single words, and the 17 labels checked for the last three stayed with the museum's text. Live runs also covered Moonlight, a Winter `timeline`, eight works, a swap refused and then approved, a take-down, a deletion, a visitor's refused edit, asking again for a saved title (the saved one opened) and "quantum computing". Two advisors reviewed the code. Fixed: a request from an old tab could change the exhibition opened in another tab, a slow answer could bring back a deleted exhibition, closing words could still say "waiting" after your decision, and an open tab gave no lasting warning after a restart. In the built-in browser (Chromium), the page was checked at 1440 and 390 pixels wide, with Stop, reload, typing during a run, and visitor mode. Logs: `logs/step3`.
+   *Still weak:* the lights and pictures were not checked in Safari or Firefox. The second "different storm" proposal can be a calm picture again, because each run starts fresh and knows only the last decision.
 4. **3D room.** Moods, light-up, swap, true size.
    *Pass:* 8 works visible and not cut off, including a 4.3 m scroll, and a usable page without WebGL.
 5. **Break it.** Every row in section 8, then an independent review.
@@ -295,7 +298,7 @@ The second test prompt is: "Create an exhibition called *Moonlight* with five qu
 3. "Make the first label shorter": a direct edit, saved at once (update).
 4. "The second painting feels too calm. Swap it for something stormier." Reject once, then approve.
 5. The moonlight prompt: a visibly different page. Then delete it, with the approval card (delete).
-6. A failure: "quantum computing". Show the error in the log, its advice, and the agent's next call. If that run is unclear on camera, use the main prompt again: the duplicate title is refused and the agent opens the saved one.
+6. A failure: "quantum computing". Show the error in the log, its advice, and the agent's next call. If that run is unclear on camera, ask for an exhibition with a saved title: the duplicate is refused and the agent opens the saved one.
 7. The same page started with `--visitor`, refusing a change. Tests passing.
 
 ## 12. Proven and not proven
@@ -303,10 +306,10 @@ The second test prompt is: "Create an exhibition called *Moonlight* with five qu
 | Proven | Not proven yet |
 |---|---|
 | Prefab page from an MCP tool, with working approval | Gemini choosing well for themes other than Monsoon and Moonlight |
-| Whole studio in Prefab with live log and swapped layouts | Gemini using `show_exhibition` (step 3) |
-| 3D swap, true size, camera moves | 8 works in the room; narrow screens; browsers other than Chrome |
-| Recovery after the MCP server is killed | Speed of a full run |
-| Hidden approval through request metadata | Five section kinds as finished designs |
+| Whole studio in Prefab with live log, swapped layouts and Gemini calling `show_exhibition` | A long session with many saved exhibitions |
+| 3D swap, true size, camera moves | 8 works in the 3D room; browsers other than Chrome |
+| Recovery after the MCP server is killed; a full run takes 40 to 90 seconds | Speed when Gemini is busy |
+| Hidden approval through request metadata; five section kinds as finished designs | How well the page works with a screen reader |
 | Enough paintings: monsoon 12, moonlight 25, storm 24, winter 74, krishna 137, all with dates and sizes in the records checked | Museum limits under heavy use |
 
 **Known weak point:** some works have no museum description (1 of 12 for monsoon, 8 of 24 for storm). Labels for those must stay with the visible facts: title, date, place and size.

@@ -29,6 +29,7 @@ def test_tool_contract():
         "search_art": (["query"], read),
         "list_exhibitions": ([], read),
         "get_exhibition": (["exhibition_id"], read),
+        "show_exhibition": (["exhibition_id"], read),
         "create_exhibition": (["mood", "title", "works"], write),
         "update_exhibition": (["base_revision", "exhibition_id"], write),
         "swap_work": (["add_id", "base_revision", "exhibition_id", "label", "reason", "remove_id"], down),
@@ -46,7 +47,7 @@ def test_create_then_read_back():
     ok, ex = call("get_exhibition", exhibition_id=made["exhibition_id"])
     assert ok and [w["id"] for w in ex["works"]] == [1, 2, 3] and ex["revision"] == 1
     assert ex["works"][0]["about"] == "Rain falls. (( secret ))" and ex["works"][0]["width_m"] == 0.2
-    assert call("list_exhibitions")[1]["exhibitions"] == [{"id": made["exhibition_id"], "title": "Monsoon", "works": 3, "revision": 1}]
+    assert call("list_exhibitions")[1]["exhibitions"] == [{"id": made["exhibition_id"], "title": "Monsoon", "works": 3, "revision": 1, "waiting": False}]
 
 
 def test_no_sections_gives_one_journey_of_everything():

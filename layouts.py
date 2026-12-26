@@ -1,0 +1,211 @@
+"""The exhibition page, built from Prefab parts to the curator's plan.
+
+Prefab runs anything between double braces when it is written into a component. So no title, label or other
+outside text is ever put into the tree: the tree only points at page state, which Prefab shows as plain text.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from prefab_ui.app import PrefabApp
+from prefab_ui.components import (H1, H2, H3, Accordion, AccordionItem, Carousel, Column, Div, HoverCard, Image, Metric, Small, Span, Svg, Text)
+from prefab_ui.components.charts import AreaChart, ChartSeries
+
+CSS = (Path(__file__).parent / "page.css").read_text("utf-8")
+WIDE = 2.2  # wider than this, a picture gets the full width and its label goes below
+
+
+# ---------- what the page state holds ----------
+def length(metres: float) -> str:
+    return f"{metres:.2f} m" if metres >= 1 else f"{metres * 100:.0f} cm" if metres >= 0.1 else f"{metres * 100:.1f} cm"
+
+
+def facts(w: dict) -> dict:
+    """One work as the page shows it. Everything here is plain text."""
+    known = w["width_m"] and w["height_m"]
+    return {"id": w["id"], "image": f"/img/{w['id']}.jpg", "title": w["title"], "line": f"{w['date']}, {w['culture']}", "label": w["label"],
+            "about": w["about"] or "The museum has not published a description of this work.",
+            "size": f"{length(w['height_m'])} high, {length(w['width_m'])} wide" if known else "Size unknown",
+            "high": length(w["height_m"]) if known else "Unknown", "wide": length(w["width_m"]) if known else "Unknown", "date": w["date"]}
+
+
+def lightness(palette: list[str]) -> int:
+    """Average perceived lightness of a picture's main colours: 0 is black, 100 is white."""
+    def one(colour: str) -> float:
+        parts = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in parts)
+        y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return 116 * y ** (1 / 3) - 16 if y > 0.008856 else 903.3 * y
+
+    return round(sum(map(one, palette)) / len(palette))
+
+
+QUESTIONS = {"swap": ("Swap this painting?", "Hang replacement"), "remove": ("Take this painting down?", "Take it down"), "delete": ("Delete this exhibition?", "Delete exhibition")}
+
+
+def page_state(ex: dict, card: dict | None) -> dict:
+    """Everything the page shows. The approval card and its fingerprint travel together, so a click signs what was seen."""
+    works = {w["id"]: w for w in ex["works"]}
+    show = {"id": ex["id"], "title": ex["title"], "revision": ex["revision"], "count": f"{len(works)} paintings", "card": None,
+            "works": {f"w{i}": facts(w) for i, w in works.items()},
+            "sections": {f"s{n}": {"heading": s["heading"], "note": s["note"], "light": [{"work": str(k), "light": lightness(works[i]["palette"])} for k, i in enumerate(s["work_ids"], 1) if works[i]["palette"]]}
+                         for n, s in enumerate(ex["sections"])}}
+    if c := ex["change"]:
+        question, yes = QUESTIONS[c["action"]]
+        show["card"] = {**{k: card[k] for k in ("exhibition_id", "change_id", "fingerprint")}, "action": c["action"], "question": question, "yes": yes, "reason": c["reason"],
+                        "effects": [{"text": t} for t in card["effects"]], "down": facts(works[c["work_id"]]) if c["work_id"] else None, "up": facts(c["new"]) if c["new"] else None}
+    return show
+
+
+# ---------- small parts ----------
+def at(i: int, field: str) -> str:
+    return f"{{{{ show.works.w{i}.{field} }}}}"
+
+
+def picture(i: int, css: str = "") -> None:
+    Image(src=at(i, "image"), alt=at(i, "title"), css_class=f"nm-picture {css}")
+
+
+def placard(i: int, place: str = "") -> None:
+    """A wall label. It keeps the curator's words apart from the museum's facts."""
+    with Div(css_class="nm-placard"):
+        if place:
+            Small(place, css_class="nm-place")
+        H3(at(i, "title"), css_class="nm-name")
+        Text(at(i, "line"), css_class="nm-facts")
+        Text(at(i, "size"), css_class="nm-facts")
+        Text(at(i, "label"), css_class="nm-label")
+        Small("AI-written label", css_class="nm-ai")
+        with Accordion():
+            with AccordionItem("What the museum says"):
+                Text(at(i, "about"), css_class="nm-about")
+
+
+def shape(w: dict) -> str:
+    return "nm-wide" if w["aspect"] > WIDE else "nm-tall" if w["aspect"] < 1 / WIDE else ""
+
+
+# ---------- the five section kinds ----------
+def journey(ids: list[int], works: dict, n: int) -> None:
+    with Carousel(visible=1, gap=24, loop=False, show_dots=True, controls_position="gutter"):
+        for k, i in enumerate(ids, 1):
+            with Div(css_class=f"nm-slide {shape(works[i])}"):
+                picture(i)
+                placard(i, f"{k} of {len(ids)}")
+
+
+def face_to_face(ids: list[int], works: dict, n: int) -> None:
+    with Div(css_class="nm-pair"):
+        for i in ids:
+            with Div(css_class="nm-side"):
+                picture(i)
+                placard(i)
+
+
+def spread(along: list[float], gap: float = 0.05) -> list[float]:
+    """Push dots apart that would cover each other. The order stays, and both ends stay on the line."""
+    out = []
+    for x in along:
+        out.append(max(x, out[-1] + gap) if out else x)
+    end = 1.0
+    for k in reversed(range(len(out))):
+        out[k] = end = min(out[k], end)
+        end -= gap
+    return out
+
+
+def timeline(ids: list[int], works: dict, n: int) -> None:
+    dated = sorted((i for i in ids if works[i]["year"] is not None), key=lambda i: works[i]["year"])
+    undated = [i for i in ids if works[i]["year"] is None]
+    if dated:
+        first, last = works[dated[0]]["year"], works[dated[-1]]["year"]
+        with Div(css_class="nm-line"):
+            places = spread([(works[i]["year"] - first) / (last - first) if last > first else 0.5 for i in dated])
+            for k, (i, along) in enumerate(zip(dated, places), 1):
+                with Div(css_class="nm-stop", style={"left": f"{along * 100:.1f}%"}):
+                    with HoverCard(open_delay=0, side="top"):
+                        Div(css_class="nm-dot", children=[Span(str(k))])
+                        with Column(gap=2):
+                            picture(i, "nm-peek")
+                            Text(at(i, "title"))
+                            Small(at(i, "date"))
+        with Div(css_class="nm-ends"):
+            Span(at(dated[0], "date"))
+            if last > first:
+                Span(at(dated[-1], "date"))
+    for group, name in ((dated, ""), (undated, "Undated")):
+        if group:
+            if name and dated:
+                H3(name, css_class="nm-group")
+            with Div(css_class="nm-shelf"):
+                for i in group:
+                    with Div(css_class="nm-side"):
+                        Span(at(i, "date"), css_class="nm-year")
+                        picture(i)
+                        placard(i)
+
+
+def colour_story(ids: list[int], works: dict, n: int) -> None:
+    with Div(css_class="nm-cloth"):
+        for i in ids:
+            colours = works[i]["palette"]  # checked on load: only #rrggbb gets this far
+            bars = "".join(f'<rect x="0" y="{k}" width="1" height="1.02" fill="{c}"/>' for k, c in enumerate(colours))
+            with Div(css_class="nm-band"):
+                Svg(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 {len(colours) or 1}" preserveAspectRatio="none" width="100%" height="100%">{bars}</svg>', width="100%", height="240px")
+                picture(i, "nm-thumb")
+                Text(at(i, "title"), css_class="nm-caption")
+                Text(at(i, "label"), css_class="nm-caption nm-quiet")
+                Small("AI-written label", css_class="nm-ai")
+    if sum(bool(works[i]["palette"]) for i in ids) >= 3:
+        Text("How light each painting is, in wall order. 0 is black and 100 is white, averaged over its five main colours.", css_class="nm-note")
+        AreaChart(data=f"{{{{ show.sections.s{n}.light }}}}", series=[ChartSeries(data_key="light", label="Lightness", color="var(--accent-light)")], x_axis="work", height=180, show_legend=False)
+
+
+def spotlight(ids: list[int], works: dict, n: int) -> None:
+    [i] = ids
+    with Div(css_class=f"nm-spot {shape(works[i])}"):
+        picture(i)
+        with Column(gap=5):
+            with Div(css_class="nm-measures"):
+                Metric(label="Height", value=at(i, "high"))
+                Metric(label="Width", value=at(i, "wide"))
+            placard(i)
+
+
+BUILD = {"journey": journey, "face_to_face": face_to_face, "timeline": timeline, "colour_story": colour_story, "spotlight": spotlight}
+
+
+# ---------- the whole page ----------
+def wall(ex: dict) -> None:
+    """Every work, always, in wall order. The lights come up one painting at a time."""
+    with Div(css_class="nm-wall"):
+        for n, w in enumerate(ex["works"]):
+            with Div(css_class="nm-hung", style={"animationDelay": f"{0.3 + n * 0.45:.2f}s", "--shape": str(w["aspect"])}):
+                picture(w["id"])
+
+
+def build(ex: dict, card: dict | None = None) -> PrefabApp:
+    works = {w["id"]: w for w in ex["works"]}
+    placed = {i for s in ex["sections"] for i in s["work_ids"]}
+    also = [i for i in works if i not in placed]
+    with PrefabApp(title="Night Museum", mode="dark", state={"show": page_state(ex, card)}, css=[CSS]) as app:
+        with Div(css_class=f"nm-exhibition nm-{ex['mood']}"):
+            wall(ex)
+            with Div(css_class="nm-title"):
+                H1("{{ show.title }}")
+                Text("{{ show.count }}, version {{ show.revision }}. Pictures and facts: the Cleveland Museum of Art, open licence.", css_class="nm-facts")
+            for n, s in enumerate(ex["sections"]):
+                with Div(css_class=f"nm-section nm-{s['kind']}"):
+                    H2(f"{{{{ show.sections.s{n}.heading }}}}")
+                    if s["note"]:
+                        Text(f"{{{{ show.sections.s{n}.note }}}}", css_class="nm-note")
+                    BUILD[s["kind"]](s["work_ids"], works, n)
+            if also:
+                with Div(css_class="nm-section"):
+                    H2("Also on the wall")
+                    with Div(css_class="nm-shelf"):
+                        for i in also:
+                            with Div(css_class="nm-side"):
+                                picture(i)
+                                placard(i)
+    return app

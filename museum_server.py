@@ -2,7 +2,6 @@
 
 Adding and editing save at once. Taking something down only leaves a proposal on the record: it happens
 when decide_change arrives with a valid signature from the page, which means that the user clicked.
-Build steps 1 and 2. show_exhibition arrives in step 3.
 Stdout belongs to the MCP protocol, so nothing here may print.
 """
 from __future__ import annotations
@@ -17,11 +16,13 @@ from fastmcp import Context, FastMCP
 from fastmcp.apps import AppConfig
 from fastmcp.exceptions import ToolError, ValidationError
 from fastmcp.server.middleware import Middleware
+from fastmcp.tools.base import ToolResult
 from mcp_types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as FieldErrors
 
 import approval
+import layouts
 import museum_api
 import store
 from store import MAX_SECTIONS, MAX_WORKS, MIN_WORKS, Kind, Mood, clean
@@ -188,6 +189,15 @@ def get_exhibition(exhibition_id: ExhibitionId) -> dict:
     """Read one saved exhibition in full, with its revision and any change that is waiting for the user."""
     ex = store.load(exhibition_id)
     return ex | {"waiting": card(ex) if ex["change"] else None}
+
+
+@mcp.tool(annotations=READ, app=True)
+def show_exhibition(exhibition_id: ExhibitionId) -> ToolResult:
+    """Open an exhibition on the user's page: its works, your page design and any change waiting for approval. Call it after every change, so that the user sees the result."""
+    ex = store.load(exhibition_id)
+    page = layouts.build(ex, card(ex) if ex["change"] else None)
+    waiting = f" The page also asks the user to decide on the waiting {ex['change']['action']}." if ex["change"] else ""
+    return ToolResult(content=f"The user now sees '{ex['title']}' at revision {ex['revision']}: {', '.join(s['kind'] for s in ex['sections'])}.{waiting}", structured_content=page)
 
 
 @mcp.tool(annotations=WRITE)

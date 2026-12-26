@@ -159,6 +159,7 @@ class Studio:
         self.events, self.status, self.asked, self.answer, self.notice, self.last_decision = [], "", "", "", "", ""
         self.saved, self.show, self.stage, self.version, self.unseen, self.clock = [], None, None, int(time.time() * 1000), None, 0
         self.found, self.prints, self.tried, self.began, self.spent = [], {}, set(), 0.0, 0  # what the searches of this run brought up, their small pictures, and the time it took
+        self.large, self.reading, self.two = {}, set(), asyncio.Semaphore(2)  # large pictures of works that someone looked at closely, and the ones on their way
         self.counts = self.counted = 0  # the last list asked for, and the last one shown
         self.picked = self.fresh = 0.0  # when the call started that chose this exhibition, and the one that last read it
         self.changed, self.decided = {}, False  # when each exhibition last changed, and to which revision; whether the user decided during this run
@@ -347,6 +348,42 @@ class Studio:
                 self.prints[work["id"]] = base64.b64decode(picture.blob)
                 work["image"] += "?ready"  # a new address, so the page asks again
 
+    def hangs(self, i: int) -> bool:
+        return bool(self.show and any(w["id"] == i for w in self.show["wall"]))
+
+    async def enlarge(self, i: int) -> tuple[int, bytes | None]:
+        """The large picture of a work on the wall, or 503 for "not yet". It never waits long, because an open request holds up the browser and Ctrl+C."""
+        if not self.hangs(i):
+            return 404, None
+        if i not in self.large:
+            queue = [k for k, t in self.large.items() if not t.done() and k not in self.reading]
+            for old in queue[:-3]:  # someone leafed through many paintings, so the first ones are no longer looked at
+                self.large.pop(old).cancel()
+            self.large[i] = asyncio.create_task(self.fetch_large(i))
+        task = self.large[i]
+        await asyncio.wait({task}, timeout=3)
+        if not task.done():
+            return 503, None
+        if picture := None if task.cancelled() else task.result():
+            return 200, picture
+        if self.large.get(i) is task:
+            del self.large[i]  # so that looking again tries again
+        return 404, None
+
+    async def fetch_large(self, i: int) -> bytes | None:
+        """Like the small pictures, it never starts, closes or retries the museum connection."""
+        with contextlib.suppress(Exception):
+            async with self.two:
+                self.reading.add(i)
+                try:
+                    [picture] = await asyncio.wait_for(self.museum.client.read_resource(f"museum://large/{i}"), 100)
+                finally:
+                    self.reading.discard(i)
+                for old in [k for k, t in self.large.items() if t.done()][:-7]:  # some megabytes each, so only the last few stay
+                    del self.large[old]
+                return base64.b64decode(picture.blob)
+        return None
+
     # ---------- the user's decision ----------
     async def decide(self, card: dict, decision: str) -> None:
         shown = self.show if self.show and self.show["card"] and self.show["card"]["change_id"] == card["change_id"] else None  # the wall can change while this waits
@@ -387,6 +424,10 @@ class Studio:
 
     async def shut(self) -> None:
         self.stop.set()
+        for task in self.large.values():
+            task.cancel()
+        if self.large:
+            await asyncio.wait(self.large.values(), timeout=2)
         if self.running:
             await asyncio.wait({self.task}, timeout=agent.TOOL_SECONDS)  # let a save in progress finish
         await self.museum.close()
@@ -425,8 +466,9 @@ def themes() -> None:
             Button(theme, size="sm", variant="outline", disabled="{{ busy }}", on_click=asking(theme))
 
 
-def bulletin() -> None:
-    """What happens now, and what needs the user's attention. It stays at the top of the page, whatever is hidden or scrolled away."""
+def bulletin(up_close: bool = False) -> None:
+    """What happens now, and what needs the user's attention. It stays at the top of the page, whatever is hidden or scrolled away.
+    Beside a painting in the whole window, it also says what the hidden panel and bar would."""
     with Div(css_class="nm-now"):
         with If("now.running"):
             with Div(css_class="nm-working"):
@@ -435,10 +477,21 @@ def bulletin() -> None:
                     Text("{{ now.status }}", css_class="nm-status")
                     Text("{{ now.effort }}. Most requests take one to two minutes.", css_class="nm-dim")
                 Button("Stop", variant="outline", on_click=send("/ui/stop"))
-        notices()
+        notices(up_close)
+        if up_close:
+            elsewhere()
+            with If("now.answer && now.answer != told"):  # only what the curator said since this painting was opened
+                Text("{{ now.answer }}", css_class="nm-short")
 
 
-def notices() -> None:
+def elsewhere() -> None:
+    with If("now.waiting"):
+        with Div(css_class="nm-notice"):
+            Text("{{ now.waiting.title }}: a change waits for your decision.")
+            Button("Open", size="sm", variant="ghost", disabled="{{ busy }}", aria_label="Open {{ now.waiting.title }}", on_click=[SetState("zoom", ""), *send("/ui/open", exhibition_id="{{ now.waiting.id }}")])
+
+
+def notices(up_close: bool = False) -> None:
     with If("lost"):
         Div(css_class="nm-notice", children=[Text("The studio is not answering. Start it if needed, then reload this page.")])
     with If("stale && !lost"):
@@ -449,8 +502,9 @@ def notices() -> None:
             Button("Close", size="sm", variant="ghost", aria_label="Close this message", on_click=SetState("read", "{{ now.notice }}"))
     with If("show.card"):
         with Div(css_class="nm-notice"):
-            Text("A change waits for your decision. Nothing has been taken down yet. ")
-            Link("Show it", href="#decision", target="_self")
+            Text("A change waits for your decision. Nothing has been taken down yet." + (" Close this painting to see it." if up_close else ""))
+            if not up_close:
+                Link("Show it", href="#decision", target="_self")
 
 
 def desk() -> None:
@@ -507,10 +561,7 @@ def strip() -> None:
             Small("Visitor: read-only")
         with If(FILLED):
             Button("Show the curator", size="sm", variant="outline", on_click=SetState("panel", True))
-        with If("now.waiting"):
-            with Div(css_class="nm-notice"):
-                Text("{{ now.waiting.title }}: a change waits for your decision.")
-                Button("Open", size="sm", variant="ghost", disabled="{{ busy }}", aria_label="Open {{ now.waiting.title }}", on_click=send("/ui/open", exhibition_id="{{ now.waiting.id }}"))
+        elsewhere()
         with If("now.answer"):
             Text("{{ now.answer }}", css_class="nm-short")
 
@@ -596,14 +647,23 @@ def hall() -> None:
             Switch(name="real", label="True sizes", value=False)
 
 
+def close_up() -> None:
+    """One painting in the whole window. The page behind it is hidden, also from the keyboard, so what happens now is said here too."""
+    with If("zoom"):
+        with Div(css_class="nm-zoom"):
+            bulletin(up_close=True)
+            Embed(url="/zoom#id={{ zoom }}", aria_label="The painting up close", css_class="nm-lens")
+            Button("Close", variant="outline", css_class="nm-close", aria_label="Close the painting", on_click=SetState("zoom", ""))
+
+
 def step_to(work: str) -> list:
     """`step` changes on every click, so the room listens even when the same painting is chosen again."""
     return [SetState("focus", work), SetState("step", "{{ step + 1 }}")]
 
 
 def shell(first: dict, page_token: str) -> PrefabApp:
-    state = {"now": first["now"], "show": first["show"], "stage": first["stage"], "prompt": "", "panel": True, "real": False, "focus": "", "step": 0, "busy": False, "lost": False, "stale": False, "read": "", "page_token": page_token}
-    look = SetInterval(1000, while_="{{ true }}", on_tick=Fetch.get("/ui/now?seen={{ now.version }}", on_success=take(), on_error=SetState("lost", True)))
+    state = {"now": first["now"], "show": first["show"], "stage": first["stage"], "prompt": "", "panel": True, "real": False, "focus": "", "step": 0, "zoom": "", "told": "", "busy": False, "lost": False, "stale": False, "read": "", "page_token": page_token}
+    look = SetInterval(1000, while_="{{ true }}", on_tick=Fetch.get("/ui/now?seen={{ now.version }}&zoom={{ zoom }}", on_success=[*take(), SetState("zoom", "{{ $result.gone && $result.gone == zoom ? '' : zoom }}")], on_error=SetState("lost", True)))
     with PrefabApp(title="Night Museum", mode="dark", state=state, css=[layouts.CSS], on_mount=look) as app:
         with Div(css_class="nm-studio"):
             with If(f"panel && ({FILLED})"):
@@ -615,6 +675,7 @@ def shell(first: dict, page_token: str) -> PrefabApp:
                 approval_card()
                 hall()
                 Slot("stage")
+            close_up()
     return app
 
 
@@ -669,7 +730,9 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
 
     async def now(request):
         seen = request.query_params.get("seen", "")
-        return JSONResponse(studio.snapshot(int(seen) if re.fullmatch(r"\d{1,15}", seen) else 0), headers={"Cache-Control": "no-store"})
+        close = request.query_params.get("zoom", "")  # the painting that this page shows in the whole window; it closes when the work was taken down
+        gone = close if re.fullmatch(r"[0-9]{1,10}", close) and not studio.hangs(int(close)) else ""
+        return JSONResponse(studio.snapshot(int(seen) if re.fullmatch(r"[0-9]{1,15}", seen) else 0) | {"gone": gone}, headers={"Cache-Control": "no-store"})
 
     async def room(request):
         """What hangs in the 3D room now."""
@@ -696,6 +759,12 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
             return Response(picture, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
         return Response(NO_PICTURE, media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
 
+    async def large(request):
+        """The picture for looking closely. 503 means that it is on its way."""
+        i = request.path_params["id"]
+        code, picture = await studio.enlarge(int(i)) if re.fullmatch(r"[0-9]{1,10}", i) else (404, None)
+        return Response(picture, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"}) if picture else Response(status_code=code, headers={"Cache-Control": "no-store"})
+
     async def font(request):
         path = HERE / "fonts" / f"{request.path_params['name']}.woff2"
         return FileResponse(path, media_type="font/woff2", headers={"Cache-Control": "max-age=86400"}) if re.fullmatch(r"[a-z-]{1,40}", request.path_params["name"]) and path.is_file() else PlainTextResponse("Not found", status_code=404)
@@ -707,8 +776,8 @@ def create_app(studio: Studio, token: str, images: Path) -> Starlette:
         await studio.shut()
 
     return Starlette(
-        routes=[Route("/", home), Route("/ui/now", now), Route("/img/{id}.jpg", image), Route("/found/{id}.jpg", considered), Route("/fonts/{name}.woff2", font),
-                Route("/ui/room", room), Route("/room", own("room.html", "text/html")), Route("/hang.js", own("hang.js", "text/javascript")), Route("/three.js", library),
+        routes=[Route("/", home), Route("/ui/now", now), Route("/img/{id}.jpg", image), Route("/found/{id}.jpg", considered), Route("/large/{id}.jpg", large), Route("/fonts/{name}.woff2", font),
+                Route("/ui/room", room), Route("/room", own("room.html", "text/html")), Route("/hang.js", own("hang.js", "text/javascript")), Route("/zoom", own("zoom.html", "text/html")), Route("/zoom.js", own("zoom.js", "text/javascript")), Route("/three.js", library),
                 *(Route(f"/ui/{name}", guarded(f), methods=["POST"]) for name, f in (("ask", ask), ("stop", stop), ("open", open_one), ("decide", decide)))],
         middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])], lifespan=lifespan)
 

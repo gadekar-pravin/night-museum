@@ -125,18 +125,23 @@ def artist(a: dict) -> str:
     return "; ".join([n for n in names if n][:3]) or "The museum names no artist"
 
 
-def web_picture(a: dict) -> dict:
+def web_picture(a: dict, kind: str = "web") -> dict:
     images = a.get("images")
-    web = images.get("web") if isinstance(images, dict) else None
-    return web if isinstance(web, dict) else {}
+    picture = images.get(kind) if isinstance(images, dict) else None
+    return picture if isinstance(picture, dict) else {}
 
 
 def can_hang(a) -> bool:
     """An open-licence painting with a picture on the museum's own server. Checked by us, whatever the search promised."""
     if not isinstance(a, dict) or type(a.get("id")) is not int or a.get("type") != "Painting" or a.get("share_license_status") != "CC0":
         return False
+    return ours(web_picture(a).get("url"))
+
+
+def ours(url) -> bool:
+    """Pictures come only from the museum's own server."""
     try:
-        u = urlparse(web_picture(a).get("url"))
+        u = urlparse(url)
         return u.scheme == "https" and u.hostname == IMAGE_HOST
     except (ValueError, TypeError, AttributeError):
         return False
@@ -240,6 +245,15 @@ def preview(artwork_id: int) -> bytes:
     if artwork_id not in PREVIEWS:
         raise ToolError(f"No recent search found artwork {artwork_id}. Call search_art first.")
     return shrunk(PREVIEWS[artwork_id], (720, 300), artwork_id, 10_000_000)  # several are made while the curator works, so each may use only a little memory
+
+
+def large(artwork_id: int) -> bytes:
+    """A picture about four times as large as the saved one, for looking closely. Nothing is saved."""
+    a = api_get(str(artwork_id))["data"]
+    url = web_picture(a, "print").get("url")
+    if a.get("id") != artwork_id or not can_hang(a) or not ours(url):
+        raise ToolError(f"The museum has no larger open-licence picture of artwork {artwork_id}.")
+    return shrunk(url, (3400, 3400), artwork_id, 16_000_000)
 
 
 def save_image(url: str, target: Path, artwork_id: int) -> None:

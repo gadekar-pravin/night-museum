@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from prefab_ui.actions import SetState
 from prefab_ui.app import PrefabApp
 from prefab_ui.components import (H1, H2, H3, Accordion, AccordionItem, Button, Carousel, Column, Div, HoverCard, Image, Metric, Small, Span, Svg, Text)
 from prefab_ui.components.charts import AreaChart, ChartSeries
@@ -64,9 +65,11 @@ def at(i: int, field: str) -> str:
 
 
 def picture(i: int, works: dict, css: str = "") -> None:
-    """The frame has the painting's own shape before the picture arrives, so nothing jumps and nothing is cropped."""
+    """The frame has the painting's own shape before the picture arrives, so nothing jumps and nothing is cropped. A click on a large one opens it up close."""
     with Div(css_class=f"nm-frame {css}", style={"--shape": f"{works[i]['aspect']:.4f}"}):
         Image(src=at(i, "image"), alt=at(i, "title"), css_class="nm-picture")
+        if not css:
+            Button("", variant="ghost", css_class=f"nm-closer nm-closer-{i}", aria_label=f"Look closer at {at(i, 'title')}", on_click=[SetState("zoom", str(i)), SetState("told", "{{ now.answer }}")])
 
 
 def placard(i: int, place: str = "") -> None:

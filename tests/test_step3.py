@@ -987,7 +987,7 @@ def test_at_most_forty_paintings_are_considered(studio):
 
 def test_fonts_come_from_our_own_folder(studio):
     _, app = studio(says("x"))
-    names = set(re.findall(r"url\(/fonts/([a-z-]+)\.woff2\)", web.layouts.CSS + (web.HERE / "room.html").read_text()))
+    names = set(re.findall(r"url\(/fonts/([a-z-]+)\.woff2\)", web.layouts.CSS + (web.HERE / "room.html").read_text() + (web.HERE / "zoom.html").read_text()))
     with app as c:
         assert names and all(c.get(f"/fonts/{n}.woff2").content[:4] == b"wOF2" for n in names)
         assert c.get("/fonts/..%2Fpage.woff2").status_code == 404 and c.get("/fonts/none.woff2").status_code == 404
@@ -996,7 +996,8 @@ def test_fonts_come_from_our_own_folder(studio):
 
 def test_what_needs_attention_is_never_inside_the_panel():
     view = web.shell({"now": {}, "show": None, "stage": None}, TOKEN).to_json()["view"]
-    [bar] = [n for n in nodes(view, "Div") if n.get("cssClass") == "nm-now"]
+    bar, up_close = [n for n in nodes(view, "Div") if n.get("cssClass") == "nm-now"]  # the second one is for the view of one painting
+    assert "nm-zoom" in json.dumps(view) and all(p in json.dumps(up_close) for p in ("{{ now.status }}", "{{ now.notice }}", '"Stop"', "Close this painting to see it", "The studio is not answering", "{{ now.answer }}", "{{ now.waiting.title }}"))
     for part in ("{{ now.status }}", "{{ now.notice }}", '"Stop"', "A change waits for your decision", "The studio is not answering", "no clear answer"):
         assert part in json.dumps(bar), part
     for n in nodes(view, "Div"):

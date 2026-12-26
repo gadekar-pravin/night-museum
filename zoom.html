@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>The painting up close</title>
+<style>
+  @font-face { font-family: "Cormorant Garamond"; font-weight: 400 600; font-display: swap; src: url(/fonts/cormorant.woff2) format("woff2"); }
+  @font-face { font-family: "Instrument Sans"; font-weight: 400 600; font-display: swap; src: url(/fonts/instrument.woff2) format("woff2"); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #050609; color: #efece4; font: 15px "Instrument Sans", "Avenir Next", "Segoe UI", system-ui, "Noto Sans", sans-serif; }
+  body { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+  #stage { position: relative; overflow: hidden; touch-action: none; cursor: zoom-in; user-select: none; -webkit-user-select: none; }
+  #stage.near { cursor: grab; } #stage.held { cursor: grabbing; }
+  #stage:focus { outline: none; } .keys #stage:focus { outline: 2px solid #f0c46c; outline-offset: -2px; }
+  img { visibility: hidden; position: absolute; left: 50%; top: 50%; pointer-events: none; -webkit-user-drag: none; }
+  img.glide { transition: transform .35s ease-out; }
+  footer { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.5rem; padding: .8rem 1.3rem; background: #0b0c11; border-top: 1px solid #ffffff1c; }
+  #words { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+  p { margin: 0; line-height: 1.4; unicode-bidi: plaintext; }
+  #title { font: 600 1.45rem/1.15 "Cormorant Garamond", Georgia, "Noto Serif", serif; max-height: 3.4rem; overflow-y: auto; }
+  #line, #note { color: #c8c3b8; font-size: .92em; }
+  #note { color: #f2c572; min-height: 1.4em; }  /* its line is kept, so the painting does not jump */
+  button { font: inherit; font-weight: 500; min-width: 2.7rem; height: 2.7rem; padding: 0 1rem; color: inherit; background: transparent; border: 1px solid #ffffff4d; border-radius: 2px; cursor: pointer; }
+  button:hover:enabled { background: #f0c46c; color: #1c1405; border-color: #f0c46c; }
+  button:focus-visible { outline: 3px solid #f0c46c; outline-offset: 2px; }
+  button:disabled { opacity: .4; cursor: default; }
+  .tools { display: flex; gap: .6rem; }
+  @media (prefers-reduced-motion: reduce) { img.glide { transition: none; } }
+</style>
+<div id="stage" tabindex="0" role="application" aria-label="The painting. Plus and minus go closer and further, the arrow keys look around, Escape closes."><img id="painting" alt="" draggable="false"></div>
+<footer>
+  <div id="words"><p id="title"></p><p id="line"></p><p id="note" role="status"></p></div>
+  <div class="tools"><button id="further">Further</button><button id="closer">Closer</button></div>
+</footer>
+<script type="module">
+// One painting, as large as the window. The page around it says which one through the address, and has the Close button.
+// All outside text is set with textContent, never as HTML.
+import { fit, most, keep, toward } from '/zoom.js';
+
+const $ = i => document.getElementById(i), stage = $('stage'), img = $('painting');
+const id = (location.hash.match(/^#id=(\d{1,10})$/) || [])[1];
+let shape = 1, view = { w: 1, h: 1 }, size = view, limit = 3, at = { s: 1, x: 0, y: 0 };
+
+function draw(glide) {
+  img.classList.toggle('glide', !!glide);
+  img.style.transform = `translate(-50%, -50%) translate(${at.x}px, ${at.y}px) scale(${at.s})`;
+  stage.classList.toggle('near', at.s > 1);
+  $('further').disabled = at.s <= 1; $('closer').disabled = at.s >= limit;
+}
+function measure() {
+  view = { w: Math.max(1, stage.clientWidth - 32), h: Math.max(1, stage.clientHeight - 32) };
+  size = fit(view, shape);
+  limit = most(size, Math.max(img.naturalWidth, img.naturalHeight));
+  img.style.visibility = 'visible';  // not before its place is known
+  img.style.width = size.w + 'px'; img.style.height = size.h + 'px';
+  at = keep(at, size, view, limit); draw();
+}
+const go = (s, point = { x: 0, y: 0 }, glide = true) => { at = toward(at, s, point, size, view, limit); draw(glide); };
+const move = (x, y, glide) => { at = keep({ s: at.s, x: at.x + x, y: at.y + y }, size, view, limit); draw(glide); };
+const point = e => { const r = stage.getBoundingClientRect(); return { x: e.clientX - r.left - r.width / 2, y: e.clientY - r.top - r.height / 2 }; };
+
+const close = () => parent.document.querySelector('.nm-zoom .nm-close')?.click();
+
+// a click goes closer to that spot or back, a click beside the painting closes, a drag looks around, two fingers do both
+const held = new Map(); let moved = 0;
+stage.addEventListener('pointerdown', e => { if (e.button) return; if (!held.size) moved = 0; stage.setPointerCapture(e.pointerId); held.set(e.pointerId, point(e)); stage.classList.add('held'); });
+stage.addEventListener('pointermove', e => {
+  if (!held.has(e.pointerId)) return;
+  const was = held.get(e.pointerId), now = point(e), other = [...held].find(([k]) => k !== e.pointerId)?.[1];
+  held.set(e.pointerId, now);
+  moved += Math.hypot(now.x - was.x, now.y - was.y);
+  if (!other) return move(now.x - was.x, now.y - was.y);
+  moved = 99;
+  const apart = p => Math.max(1, Math.hypot(p.x - other.x, p.y - other.y));
+  move((now.x - was.x) / 2, (now.y - was.y) / 2);
+  go(at.s * apart(now) / apart(was), { x: (now.x + other.x) / 2, y: (now.y + other.y) / 2 }, false);
+});
+for (const end of ['pointerup', 'pointercancel']) stage.addEventListener(end, e => {
+  if (!held.delete(e.pointerId)) return;
+  if (!held.size) stage.classList.remove('held');
+  if (end !== 'pointerup' || held.size || moved >= 6) return;
+  const p = point(e), beside = Math.abs(p.x) > size.w * at.s / 2 || Math.abs(p.y) > size.h * at.s / 2;
+  beside ? close() : go(at.s > 1.01 ? 1 : Math.min(limit, 3), p);
+});
+stage.addEventListener('wheel', e => { e.preventDefault(); go(at.s * Math.exp(-Math.max(-120, Math.min(120, e.deltaY * (e.deltaMode ? 30 : 1))) / 400), point(e), false); }, { passive: false });
+$('closer').onclick = () => go(at.s * 1.6);
+$('further').onclick = () => go(at.s / 1.6);
+
+const KEYS = { '+': () => go(at.s * 1.6), '=': () => go(at.s * 1.6), '-': () => go(at.s / 1.6), '0': () => go(1),
+  ArrowLeft: () => move(120, 0, true), ArrowRight: () => move(-120, 0, true), ArrowUp: () => move(0, 120, true), ArrowDown: () => move(0, -120, true) };
+function key(e) {
+  document.body.classList.add('keys');
+  if (e.key === 'Escape') { e.preventDefault(); close(); }
+  else if (KEYS[e.key] && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); KEYS[e.key](); }
+}
+addEventListener('keydown', key);
+if (parent !== window) {
+  parent.addEventListener('keydown', key);
+  // When this closes, the keyboard goes back to the painting it came from. The page must do that itself, because this window is gone by then.
+  const back = new parent.Function('id', `setTimeout(() => {
+    const all = [...document.querySelectorAll('.nm-closer-' + id)], seen = b => { const r = b.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; };
+    (all.find(seen) || all[0] || document.querySelector('.nm-fold, .nm-strip button'))?.focus({ preventScroll: true });
+  }, 60)`);
+  addEventListener('pagehide', () => { parent.removeEventListener('keydown', key); if (id) back(id); });
+}
+
+async function sharper() {
+  $('note').textContent = 'A sharper picture is on its way.';
+  for (let i = 0; i < 40; i++) { // the studio answers within seconds, also when it has to say "not yet"
+    const r = await fetch(`/large/${id}.jpg`).catch(() => null);
+    if (r?.status === 503) { await new Promise(go => setTimeout(go, 300)); continue; }
+    if (!r?.ok) break;
+    const next = new Image();
+    next.src = URL.createObjectURL(await r.blob());
+    await next.decode();
+    img.src = next.src; await img.decode();
+    measure();
+    return $('note').textContent = '';
+  }
+  throw new Error('no larger picture');
+}
+
+if (id) {
+  img.src = `/img/${id}.jpg`;
+  const [room] = await Promise.all([fetch('/ui/room').then(r => r.json()).catch(() => null), img.decode().catch(() => 0)]);
+  const work = room?.works.find(w => String(w.id) === id);
+  shape = work?.aspect || img.naturalWidth / img.naturalHeight || 1;
+  img.alt = $('title').textContent = work?.title || '';
+  $('line').textContent = work ? `${work.line}. ${work.size}.` : '';
+  measure();
+  new ResizeObserver(measure).observe(stage);
+  stage.focus();
+  sharper().catch(() => { $('note').textContent = img.naturalWidth ? 'The sharper picture could not be loaded, so this is the smaller one.' : 'This picture could not be loaded.'; });
+}
+</script>

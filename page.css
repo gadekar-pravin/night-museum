@@ -103,11 +103,14 @@ html:has(.nm-zoom) { overflow: hidden; }
 .nm-effect, .nm-note, .nm-facts, .nm-label, .nm-about, .nm-caption, .nm-dim, .nm-lead, .nm-reason, .nm-name, .nm-said > span, .nm-event > *, .nm-saved > div > * { display: block; }
 
 /* placards */
-.nm-placard { position: relative; z-index: 1; --faded: #5c4728; --foreground: var(--print); --muted-foreground: var(--faded); --border: #c9b68d; background: radial-gradient(120% 120% at 50% 40%, #f4ebd3 55%, #e3d1a6); color: var(--print); padding: 1.7rem 1.75rem .9rem; width: 100%; max-width: 27rem; box-shadow: 0 .3rem 1rem #0005; }
+.nm-placard { position: relative; z-index: 1; --faded: #5c4728; --foreground: var(--print); --muted-foreground: var(--faded); --border: #c9b68d; background: radial-gradient(120% 120% at 50% 40%, #f4ebd3 55%, #e3d1a6); color: var(--print); padding: 1.7rem 1.75rem .9rem; width: 100%; max-width: 30rem; box-shadow: 0 .3rem 1rem #0005; }
 .nm-placard::before { content: ""; position: absolute; inset: .5rem; border: 4px double #94744399; pointer-events: none; }  /* the ruled border of an old museum card */
-.nm-placard .nm-name { font-size: 1.6rem; font-weight: 600; line-height: 1.12; margin: 0 0 .5rem; }
-.nm-placard .nm-facts { color: var(--faded); font-family: var(--display); font-style: italic; font-weight: 500; font-size: 1.12rem; line-height: 1.35; font-variant-numeric: lining-nums; }
-.nm-placard .nm-label { border-top: 1px solid #94744366; padding-top: .85rem; }
+.nm-placard .nm-name { font-size: 1.85rem; font-weight: 600; line-height: 1.12; margin: 0 0 .5rem; }
+.nm-placard .nm-facts { color: var(--faded); font-family: var(--display); font-style: italic; font-weight: 500; font-size: 1.28rem; line-height: 1.35; font-variant-numeric: lining-nums; }
+.nm-placard .nm-label { border-top: 1px solid #94744366; padding-top: .95rem; font-size: 1.14rem; }
+.nm-shelf .nm-placard .nm-name { font-size: 1.6rem; }
+.nm-shelf .nm-placard .nm-facts { font-size: 1.16rem; }
+.nm-shelf .nm-placard .nm-label { font-size: 1.05rem; }  /* three cards side by side have less room */
 .nm-placard button, .nm-placard button * { font-family: var(--body); font-size: .9rem; font-weight: 500; }
 .nm-label { font-size: 1rem; line-height: 1.55; margin-top: .85rem; }
 .nm-ai { display: block; margin-top: .7rem; font-size: .78rem; color: var(--faded); }
@@ -121,7 +124,7 @@ html:has(.nm-zoom) { overflow: hidden; }
 .nm-slide { padding: 4.5rem var(--side); }
 .nm-slide:not(.nm-wide) { display: flex; }  /* the painting starts where the heading does, and its label hangs right beside it */
 .nm-slide:not(.nm-wide) .nm-frame { flex: 0 1 auto; width: calc(var(--tall) * var(--shape)); min-width: 0; }
-.nm-slide:not(.nm-wide) .nm-placard { flex: 1 0 20rem; max-width: 30rem; }
+.nm-slide:not(.nm-wide) .nm-placard { flex: 1 0 22rem; max-width: 34rem; }
 .nm-slide .nm-frame { --tall: min(34rem, 66vh); justify-self: center; box-shadow: 0 .6rem 1.6rem #0006, 0 0 4.4rem color-mix(in srgb, var(--lit) 62%, transparent); }
 .nm-slide.nm-wide, .nm-spot.nm-wide { grid-template-columns: minmax(0, 1fr); }
 .nm-journey .nm-note { margin-bottom: 0; }
